@@ -378,6 +378,24 @@ class Follow(unittest.TestCase):
             printed.getvalue(),
         )
 
+    def test_last_line_without_line_break_is_read(self):
+        failure = f"{DAY}09.770794026Z {pg(REAL, FAILED)}"
+        script = f"import sys; sys.stdout.write({failure!r}); sys.exit(0)"
+        real_popen = subprocess.Popen
+
+        def fake_popen(args, **kwargs):
+            return real_popen([sys.executable, "-c", script], **kwargs)
+
+        records = []
+        printed = io.StringIO()
+        with mock.patch.object(authlog.subprocess, "Popen", fake_popen):
+            with mock.patch.object(authlog, "write_record", records.append):
+                with contextlib.redirect_stdout(printed):
+                    authlog.follow("app-db", "0", {})
+        self.assertEqual(
+            records, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
