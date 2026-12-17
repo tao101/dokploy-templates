@@ -110,6 +110,32 @@ class Postgres(unittest.TestCase):
         )
         self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"])
 
+    def long_run(self, start):
+        # one run with a line every millisecond for half a second; after the
+        # 200 ms mark every line carries a made-up prefix for OTHER
+        lines = [(start, pg(REAL, FAILED))]
+        for i in range(1, 500):
+            second = start + i * 0.001
+            if i * 0.001 < authlog.BURST_MAX:
+                lines.append((second, pg(REAL, "postgres@postgres")))
+            else:
+                lines.append((second, pg(OTHER, FAILED, pid=1)))
+        return lines
+
+    def test_lines_after_burst_max_of_a_run_are_not_counted(self):
+        out = run("app-db", self.long_run(10.0))
+        self.assertEqual(out, [f"{DAY}10Z app-db failed-login ip={REAL} via=db reason=password"])
+
+    def test_run_after_a_pause_is_counted_again(self):
+        out = run("app-db", self.long_run(10.0) + [(12.0, pg(REAL, FAILED))])
+        self.assertEqual(
+            out,
+            [
+                f"{DAY}10Z app-db failed-login ip={REAL} via=db reason=password",
+                f"{DAY}12Z app-db failed-login ip={REAL} via=db reason=password",
+            ],
+        )
+
 
 class Pooler(unittest.TestCase):
     def line(self, ip, message=POOLER_FAILED, app="psql", meta=POOLER_META):
@@ -176,6 +202,42 @@ class Pooler(unittest.TestCase):
         name = f"a peer_ip={OTHER} [error] ClientHandler: (ENOTFOUND) tenant/user b"
         message = f"[error] ClientHandler: (ENOTFOUND) tenant/user {name} not found"
         self.assertEqual(run("app-pooler", [(1.0, self.line(REAL, message))]), [])
+
+    def test_made_up_failure_before_a_real_non_failure_ending(self):
+        # application name "x\n<made-up failure for OTHER>\nz"
+        endings = (
+            "[error] ClientHandler: (ENOTFOUND) tenant/user postgres.a peer_ip=b not found",
+            "[info] SecretChecker not started, using a one-off auth_query connection",
+        )
+        for ending in endings:
+            out = run(
+                "app-pooler",
+                [
+                    (20.522604, f"09:56:20.522 {POOLER_META} app_name=x"),
+                    (20.522620, f"y peer_ip={OTHER} {POOLER_FAILED}"),
+                    (20.522636, f"z peer_ip={REAL} {ending}"),
+                ],
+            )
+            self.assertEqual(out, [], ending)
+
+    def long_run(self, start):
+        # many made-up failure lines for OTHER, one every millisecond for half a
+        # second, ended by a real line that is not a failure
+        lines = [(start, f"09:56:20.522 {POOLER_META} app_name=x")]
+        for i in range(1, 500):
+            lines.append((start + i * 0.001, f"y peer_ip={OTHER} {POOLER_FAILED}"))
+        info = "[info] SecretChecker not started, using a one-off auth_query connection"
+        lines.append((start + 0.5, f"z peer_ip={REAL} {info}"))
+        return lines
+
+    def test_long_run_of_made_up_failures_is_not_counted(self):
+        self.assertEqual(run("app-pooler", self.long_run(20.0)), [])
+
+    def test_real_failure_after_a_long_run_is_counted(self):
+        out = run("app-pooler", self.long_run(20.0) + [(22.0, self.line(REAL))])
+        self.assertEqual(
+            out, [f"{DAY}22Z app-pooler failed-login ip={REAL} via=pooler reason=password"]
+        )
 
 
 class Names(unittest.TestCase):

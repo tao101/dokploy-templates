@@ -43,8 +43,13 @@ LOG_PRIVATE = os.environ.get("AUTHLOG_PRIVATE", "0") == "1"
 SCAN_SECONDS = float(os.environ.get("AUTHLOG_SCAN_SECONDS", "10"))
 
 # Lines that reach the log in one write carry almost the same Docker timestamp
-# (tens of microseconds apart). Lines closer than BURST_GAP are handled as one
-# group, and a group never spans more than BURST_MAX.
+# (tens of microseconds apart). Lines closer than BURST_GAP belong to one run,
+# and only a pause longer than BURST_GAP is known to be the end of a write:
+# lines the client makes up always sit inside one write of the server.
+# A Postgres run is judged on its first BURST_MAX only, and its later lines are
+# ignored until the next pause, because a line there may be made up and start
+# with a prefix of the client's choosing. A Supavisor run is judged on its last
+# line only, because made-up lines come before the line the server ends with.
 BURST_GAP = 0.005
 BURST_MAX = 0.2
 # libpq clients with sslmode=prefer try twice per password (TLS, then plain).
@@ -97,13 +102,14 @@ def parse_docker_line(raw):
 
 
 def db_failure(lines):
-    """Failed login in a group of Postgres log lines, as (ip, reason) or None.
+    """Failed login in a run of Postgres log lines, as (ip, reason) or None.
 
-    The user and database name of a login are part of the log prefix and may
+    Only the first BURST_MAX of a run is passed in. The user and database name of a login are part of the log prefix and may
     contain line breaks, so every line after the first can be made up by the
-    client. The start of the first line cannot: it is the prefix the server
-    writes before any client text. A group that reports a failed login is
-    therefore counted once, for the first address the server wrote.
+    client. The start of the first line of a run that began after a pause
+    cannot: it is the prefix the server writes before any client text. A run
+    that reports a failed login is therefore counted once, for the first
+    address the server wrote.
     """
     reason = None
     for text in lines:
@@ -121,27 +127,26 @@ def db_failure(lines):
 
 
 def pooler_failure(lines):
-    """Failed login in a group of Supavisor log lines, as (ip, reason) or None.
+    """Failed login in a run of Supavisor log lines, as (ip, reason) or None.
 
     The application name is client text in front of the real `peer_ip=` and
     may contain line breaks, so made-up lines can only come before the line
-    the server ends the message with. The last matching line of the group is
-    the real one.
+    the server ends the message with. Only the last line of a run that ended
+    with a pause is the server's own; when it is not a failure, an earlier
+    line that looks like one is client text and nothing is counted.
     """
-    found = None
-    for text in lines:
-        match = POOLER_FIXED_RE.match(text)
+    text = lines[-1]
+    match = POOLER_FIXED_RE.match(text)
+    if match:
+        reason = "password" if match.group("password") else (
+            "user" if match.group("user") else "tenant"
+        )
+        return match.group("ip"), reason
+    if text.count(" peer_ip=") == 1:
+        match = POOLER_NOTFOUND_RE.match(text)
         if match:
-            reason = "password" if match.group("password") else (
-                "user" if match.group("user") else "tenant"
-            )
-            found = (match.group("ip"), reason)
-            continue
-        if text.count(" peer_ip=") == 1:
-            match = POOLER_NOTFOUND_RE.match(text)
-            if match:
-                found = (match.group("ip"), "tenant")
-    return found
+            return match.group("ip"), "tenant"
+    return None
 
 
 def is_bannable(address):
@@ -165,24 +170,37 @@ class Collector:
         self.burst_first = 0.0
         self.burst_last = 0.0
         self.burst_iso = ""
+        self.judged = False
         self.last_counted = {}
 
     def feed(self, stamp, iso, text):
-        if self.burst and (
-            stamp - self.burst_last > BURST_GAP or stamp - self.burst_first > BURST_MAX
-        ):
+        if stamp - self.burst_last > BURST_GAP:
             self.flush()
+            self.judged = False
+        elif self.kind == "db" and self.burst and stamp - self.burst_first > BURST_MAX:
+            self.flush()
+        self.burst_last = stamp
+        if self.kind == "pooler":
+            # Only the last line of a run is ever judged, so it is all we keep.
+            self.burst = [text]
+            self.burst_first = stamp
+            self.burst_iso = iso
+            return
+        # A Postgres run is judged once; what follows up to the next pause may
+        # start with a made-up prefix and is never counted.
+        if self.judged:
+            return
         if not self.burst:
             self.burst_first = stamp
             self.burst_iso = iso
         self.burst.append(text)
-        self.burst_last = stamp
 
     def flush(self):
         if not self.burst:
             return
         lines, stamp, iso = self.burst, self.burst_first, self.burst_iso
         self.burst = []
+        self.judged = True
         found = db_failure(lines) if self.kind == "db" else pooler_failure(lines)
         if not found:
             return
