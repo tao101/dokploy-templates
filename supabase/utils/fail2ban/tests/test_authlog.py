@@ -253,6 +253,14 @@ class Names(unittest.TestCase):
         for name in ("app-db-init", "app-db-jwt-reset", "app-kong", "mydb", "app-studio"):
             self.assertFalse(authlog.CONTAINER_RE.search(name), name)
 
+    def test_service_comes_from_the_end_of_the_name(self):
+        self.assertEqual(authlog.Collector("pooler-prod-db", print).kind, "db")
+        self.assertEqual(authlog.Collector("x-pooler-1", print).kind, "pooler")
+        out = run("pooler-prod-db", [(9.77, pg(REAL, FAILED))])
+        self.assertEqual(
+            out, [f"{DAY}09Z pooler-prod-db failed-login ip={REAL} via=db reason=password"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

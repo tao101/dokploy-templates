@@ -88,6 +88,10 @@ POOLER_NOTFOUND_RE = re.compile(
     r"\(ENOTFOUND\) tenant/user .* not found$"
 )
 
+# The service is the last part of the container name; the prefix in front of
+# it is free to choose and may contain the word pooler.
+POOLER_NAME_RE = re.compile(r"(?:^|[-_.])pooler(?:-\d+)?$")
+
 
 def parse_docker_line(raw):
     """Split a `docker logs -t` line into (unix time, iso seconds, text)."""
@@ -164,7 +168,7 @@ class Collector:
 
     def __init__(self, name, emit):
         self.name = name
-        self.kind = "pooler" if "pooler" in name else "db"
+        self.kind = "pooler" if POOLER_NAME_RE.search(name) else "db"
         self.emit = emit
         self.burst = []
         self.burst_first = 0.0
