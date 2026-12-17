@@ -31,7 +31,7 @@ Every long-running service is probed every 5 seconds during its first 60 seconds
 
 The `db` check does two things: `pg_isready` on localhost, then a real query against the `_supabase` database over the container's network address. The second part only passes once the init scripts have finished and Postgres accepts connections from other containers, which is what the services that wait for `db` to be healthy need.
 
-`supavisor` waits for the database at `POSTGRES_HOST` (not a fixed `db` host name), and `POOLER_DEFAULT_POOL_SIZE` / `POOLER_MAX_CLIENT_CONN` fall back to 20 / 100 when the env file does not set them.
+`supavisor` reaches the database by its container name, `${CONTAINER_PREFIX}-db`, and not by `POSTGRES_HOST`. The pooler is on `dokploy-network` so that other apps on the server can use it, and on that network the name `db` answers for the database of every Supabase stack on the server. With `db` the pooler logged in to another stack's database every few connections and clients got `password authentication failed`. `supavisor` also waits for the database before it seeds its tenant, and `POOLER_DEFAULT_POOL_SIZE` / `POOLER_MAX_CLIENT_CONN` fall back to 20 / 100 when the env file does not set them.
 
 ### Embedded configs (`configs:`)
 
@@ -142,7 +142,7 @@ Files are stored on disk (`STORAGE_BACKEND: file`). `GLOBAL_S3_BUCKET` is the di
 - The data directory and the pgsodium key are bind mounts under `../files/volumes/db/`, so they survive a redeploy.
 - The `-c` flags on the `db` command are grouped as memory, WAL and checkpoints, NVMe settings, connections, parallelism, misc and TLS. Each one reads a `PG_*` variable from the env file.
 
-**External Postgres.** Remove the `db`, `db-init` and `db-jwt-reset` services and every `depends_on` entry that names `db`, point `POSTGRES_HOST`/`POSTGRES_PORT` at your server, and update `DATABASE_URL` on `supavisor`.
+**External Postgres.** Remove the `db`, `db-init` and `db-jwt-reset` services and every `depends_on` entry that names `db`, point `POSTGRES_HOST`/`POSTGRES_PORT` at your server, and set `POSTGRES_HOST` and `DATABASE_URL` on `supavisor` to your server too (they name the `db` container, not `POSTGRES_HOST`).
 
 ### Edge functions (`functions-init`, `functions`)
 
