@@ -25,6 +25,14 @@ The compose embeds every config file (Kong routes, Vector, SQL, the edge runtime
 
 ## Compose file
 
+### Healthchecks
+
+Every long-running service is probed every 5 seconds during its first 60 seconds (`start_period` with `start_interval`, needs Docker Engine 25 or newer) and every 30 seconds after that. Fast probes at start keep a deploy quick; slow probes afterwards keep a dozen containers from spawning a probe process every 5 seconds for as long as the stack runs.
+
+The `db` check does two things: `pg_isready` on localhost, then a real query against the `_supabase` database over the container's network address. The second part only passes once the init scripts have finished and Postgres accepts connections from other containers, which is what the services that wait for `db` to be healthy need.
+
+`supavisor` waits for the database at `POSTGRES_HOST` (not a fixed `db` host name), and `POOLER_DEFAULT_POOL_SIZE` / `POOLER_MAX_CLIENT_CONN` fall back to 20 / 100 when the env file does not set them.
+
 ### Embedded configs (`configs:`)
 
 | Config | Mounted in | What it is |

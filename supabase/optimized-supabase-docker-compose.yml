@@ -1253,9 +1253,10 @@ services:
           "node -e \"fetch('http://localhost:3000/api/platform/profile').then((r) => {if (r.status !== 200) throw new Error(r.status)})\""
         ]
       timeout: 10s
-      interval: 5s
+      interval: 30s
       retries: 3
-      start_period: 20s
+      start_period: 60s
+      start_interval: 5s
     depends_on:
       analytics:
         condition: service_healthy
@@ -1315,9 +1316,11 @@ services:
       - dokploy-network
     healthcheck:
       test: ["CMD", "kong", "health"]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 5
+      start_period: 60s
+      start_interval: 5s
     configs:
       - source: kong_config
         target: /usr/local/kong/temp.yml
@@ -1368,8 +1371,10 @@ services:
           "http://localhost:9999/health"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 3
+      start_period: 60s
+      start_interval: 5s
     depends_on:
       db:
         condition: service_healthy
@@ -1431,9 +1436,11 @@ services:
         condition: service_healthy
     healthcheck:
       test: [ "CMD", "postgrest", "--ready" ]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 60s
+      start_interval: 5s
     environment:
       PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
       PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
@@ -1526,9 +1533,10 @@ services:
           "http://storage:5000/status"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 3
-      start_period: 10s
+      start_period: 60s
+      start_interval: 5s
     depends_on:
       db:
         condition: service_healthy
@@ -1574,8 +1582,10 @@ services:
           "health"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 3
+      start_period: 60s
+      start_interval: 5s
     environment:
       IMGPROXY_BIND: ":5001"
       IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
@@ -1591,6 +1601,10 @@ services:
         max-file: ${LOG_MAX_FILE:-3}
 
   meta:
+    healthcheck:
+      interval: 30s
+      start_period: 60s
+      start_interval: 5s
     container_name: ${CONTAINER_PREFIX}-meta
     image: supabase/postgres-meta:v0.100.1
     init: true
@@ -1627,9 +1641,10 @@ services:
           "curl -sSfL -o /dev/null http://localhost:4000/health"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 10
-      start_period: 30s
+      start_period: 60s
+      start_interval: 5s
     depends_on:
       db:
         condition: service_healthy
@@ -1727,16 +1742,14 @@ services:
     healthcheck:
       test:
         [
-        "CMD",
-        "pg_isready",
-        "-U",
-        "postgres",
-        "-h",
-        "localhost"
+        "CMD-SHELL",
+        "pg_isready -U postgres -h localhost && psql -U supabase_admin -h \"$$(hostname -I | cut -d' ' -f1)\" -d _supabase -Atc 'select 1' >/dev/null"
         ]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 10
+      start_period: 60s
+      start_interval: 5s
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -1857,8 +1870,10 @@ services:
           "http://vector:9001/health"
         ]
       timeout: 5s
-      interval: 5s
+      interval: 30s
       retries: 3
+      start_period: 60s
+      start_interval: 5s
     environment:
       LOGFLARE_PUBLIC_ACCESS_TOKEN: ${LOGFLARE_PUBLIC_ACCESS_TOKEN}
       VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION: "true"
@@ -1923,9 +1938,11 @@ services:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
-      interval: 5s
+      interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 60s
+      start_interval: 5s
     environment:
       JWT_SECRET: ${JWT_SECRET}
       SUPABASE_URL: http://kong:8000
@@ -1969,10 +1986,11 @@ services:
           "/dev/null",
           "http://127.0.0.1:4000/api/health"
         ]
-      interval: 10s
+      interval: 30s
       timeout: 5s
       retries: 10
-      start_period: 30s
+      start_period: 60s
+      start_interval: 5s
     depends_on:
       db:
         condition: service_healthy
@@ -1993,8 +2011,8 @@ services:
       REGION: local
       ERL_AFLAGS: -proto_dist inet_tcp +K true +SDio 16 +sbwt none +sbwtdcpu none +sbwtdio none
       POOLER_TENANT_ID: ${POOLER_TENANT_ID}
-      POOLER_DEFAULT_POOL_SIZE: ${POOLER_DEFAULT_POOL_SIZE}
-      POOLER_MAX_CLIENT_CONN: ${POOLER_MAX_CLIENT_CONN}
+      POOLER_DEFAULT_POOL_SIZE: ${POOLER_DEFAULT_POOL_SIZE:-20}
+      POOLER_MAX_CLIENT_CONN: ${POOLER_MAX_CLIENT_CONN:-100}
       POOLER_POOL_MODE: transaction
       DB_POOL_SIZE: ${POOLER_DB_POOL_SIZE:-5}
     command:
@@ -2003,7 +2021,7 @@ services:
         "-c",
         "/app/bin/migrate && \
          echo 'Waiting for db role passwords (99-roles.sql) before seeding tenant...' && \
-         until PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql \"host=db port=$$POSTGRES_PORT user=pgbouncer dbname=$$POSTGRES_DB\" -tAc 'SELECT 1' >/dev/null 2>&1; do \
+         until PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql \"host=$$POSTGRES_HOST port=$$POSTGRES_PORT user=pgbouncer dbname=$$POSTGRES_DB\" -tAc 'SELECT 1' >/dev/null 2>&1; do \
            echo '  pgbouncer auth not ready yet, retrying in 2s...'; sleep 2; \
          done && \
          echo 'pgbouncer auth OK — seeding tenant.' && \
