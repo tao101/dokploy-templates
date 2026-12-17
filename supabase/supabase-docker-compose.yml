@@ -97,6 +97,7 @@ configs:
            local function fields()
              local body = kong.request.get_body('application/json')
              if type(body) ~= 'table' then
+               if ngx.req.get_body_file() then return kong.response.exit(413, { code = 413, error_code = 'request_too_large', msg = 'Request body too large' }) end
                return kong.response.exit(400, { code = 400, error_code = 'bad_json', msg = 'Could not read the request body as JSON' })
              end
              local f = {}
@@ -1485,7 +1486,8 @@ services:
       SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
       SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "0e3c457d26"
+      SB_KONG_CONFIG_REV: "0e3c457d27"
+      KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 1m
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       KONG_PROXY_ACCESS_LOG: /dev/stdout combined
