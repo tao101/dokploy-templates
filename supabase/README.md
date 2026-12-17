@@ -394,6 +394,8 @@ How to connect:
 
 Setting `DB_BIND_ADDRESS=0.0.0.0` publishes the ports on every interface. Do that only together with a firewall outside the server (for example a Hetzner Cloud Firewall) that allows the ports from named source addresses only, and connect with `sslmode=require`.
 
+Whenever the ports are reachable from other machines, also install the database jail from [`utils/fail2ban`](utils/fail2ban/README.md). It bans an address after 3 wrong logins on the Postgres or Supavisor ports, which the password alone does not.
+
 ## Kernel Tuning (Optional)
 
 For production on dedicated servers, host-level kernel optimizations can further improve performance. See [`kernel-tuning-notes.md`](kernel-tuning-notes.md) for:

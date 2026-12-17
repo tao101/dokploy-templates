@@ -1,0 +1,20 @@
+[Unit]
+Description=Collect failed Supabase database logins for fail2ban
+After=docker.service
+# Wants, not Requires: a stop of Docker must not stop the collector, or it
+# would stay down after Docker starts again. It rescans for containers on its own.
+Wants=docker.service
+
+[Service]
+ExecStart=/usr/local/sbin/supabase-db-authlog
+Restart=always
+RestartSec=5
+Nice=10
+# A log file the collector has to create itself, for example during a
+# rotation, must not be readable by everyone.
+UMask=0027
+# Optional settings, see the top of /usr/local/sbin/supabase-db-authlog
+EnvironmentFile=-/etc/default/supabase-db-authlog
+
+[Install]
+WantedBy=multi-user.target
