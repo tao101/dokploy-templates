@@ -199,7 +199,7 @@ class Postgres(unittest.TestCase):
         lines = []
         for i in range(500):
             second = 10.0 + i * 0.001
-            if i * 0.001 < authlog.BURST_MAX:
+            if i * 0.001 <= authlog.BURST_MAX:
                 lines.append((second, pg(REAL, "postgres@postgres LOG:  connection received")))
             else:
                 lines.append((second, pg(REAL, FAILED)))
