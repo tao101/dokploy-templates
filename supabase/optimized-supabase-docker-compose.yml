@@ -162,8 +162,8 @@ configs:
              kong.response.set_header('X-Content-Type-Options', 'nosniff')
              local ct = kong.response.get_header('content-type')
              ct = type(ct) == 'string' and ct:lower():match('^%s*([^;%s]+)') or ''
-             local passive = ct == 'application/pdf' or ct == 'application/json' or ct:find('^video/') or ct:find('^audio/')
-               or ct:find('^font/') or (ct:find('^image/') and ct ~= 'image/svg+xml')
+             local passive = ct:sub(-4) ~= '+xml' and (ct == 'application/pdf' or ct == 'application/json' or ct:find('^video/') or ct:find('^audio/')
+               or ct:find('^font/') or ct:find('^image/'))
              if not passive then
                kong.response.set_header('Content-Security-Policy', [[sandbox; script-src 'none'; object-src 'none'; base-uri 'none']])
              end
@@ -1489,7 +1489,7 @@ services:
       SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
       SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "0e3c457d27"
+      SB_KONG_CONFIG_REV: "0e3c457d28"
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 1m
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
