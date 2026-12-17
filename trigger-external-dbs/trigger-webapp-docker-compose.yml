@@ -32,7 +32,7 @@
 
 services:
   trigger:
-    image: "ghcr.io/triggerdotdev/trigger.dev:v4.5.8"
+    image: "ghcr.io/triggerdotdev/trigger.dev:v4.8.10"
     user: root
     stop_grace_period: 35s
     command: |
@@ -83,15 +83,13 @@ services:
       DATABASE_CONNECTION_LIMIT: 150
       DEFAULT_ENV_EXECUTION_CONCURRENCY_LIMIT: 1000
       DEFAULT_ORG_EXECUTION_CONCURRENCY_LIMIT: 3000
-      WORKER_CONCURRENCY: 50
+      COMMON_WORKER_CONCURRENCY_LIMIT: 50
       MAXIMUM_DEV_QUEUE_SIZE: 100000
       MAXIMUM_DEPLOYED_QUEUE_SIZE: 1000000
       # Queue processing optimization (faster polling for heavy worker load)
-      MASTER_QUEUE_CONSUMERS_INTERVAL_MS: 250
-      MASTER_QUEUE_CONSUMER_DEQUEUE_COUNT: 50
-      MARQS_SHARED_WORKER_QUEUE_CONSUMER_INTERVAL_MS: 100
-      MARQS_SHARED_WORKER_QUEUE_MAX_MESSAGE_COUNT: 50
-      PROCESS_WORKER_QUEUE_DEBOUNCE_MS: 500
+      RUN_ENGINE_MASTER_QUEUE_CONSUMERS_INTERVAL_MS: 250
+      RUN_ENGINE_MASTER_QUEUE_CONSUMER_DEQUEUE_COUNT: 50
+      RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS: 500
       REMIX_APP_PORT: 3000
       # Domain-based URLs (set TRIGGER_DOMAIN in env)
       APP_ORIGIN: "https://${TRIGGER_DOMAIN}"
@@ -99,6 +97,8 @@ services:
       API_ORIGIN: "https://${TRIGGER_DOMAIN}"
       SESSION_SECRET: "${SESSION_SECRET}"
       MAGIC_LINK_SECRET: "${MAGIC_LINK_SECRET}"
+      # A magic link only works in the browser that asked for it.
+      MAGIC_LINK_SAME_BROWSER_REQUIRED: "${MAGIC_LINK_SAME_BROWSER_REQUIRED:-true}"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
       PROVIDER_SECRET: "${PROVIDER_SECRET}"
       COORDINATOR_SECRET: "${COORDINATOR_SECRET}"
@@ -121,6 +121,12 @@ services:
       OBJECT_STORE_BASE_URL: "http://${DB_HOST}:9000"
       OBJECT_STORE_ACCESS_KEY_ID: "${MINIO_ROOT_USER:-admin}"
       OBJECT_STORE_SECRET_ACCESS_KEY: "${MINIO_PASSWORD}"
+      # The artifacts service has its own variables and ignores OBJECT_STORE_*.
+      ARTIFACTS_OBJECT_STORE_BASE_URL: "http://${DB_HOST}:9000"
+      ARTIFACTS_OBJECT_STORE_ACCESS_KEY_ID: "${MINIO_ROOT_USER:-admin}"
+      ARTIFACTS_OBJECT_STORE_SECRET_ACCESS_KEY: "${MINIO_PASSWORD}"
+      ARTIFACTS_OBJECT_STORE_BUCKET: "${ARTIFACTS_OBJECT_STORE_BUCKET:-artifacts}"
+      ARTIFACTS_OBJECT_STORE_REGION: "${ARTIFACTS_OBJECT_STORE_REGION:-us-east-1}"
       GRACEFUL_SHUTDOWN_TIMEOUT: 30000
       NODE_MAX_OLD_SPACE_SIZE: "${NODE_MAX_OLD_SPACE_SIZE:-4096}"
       # Bootstrap is ENABLED - workers will get their token from this webapp
@@ -145,7 +151,10 @@ services:
       RUN_REPLICATION_ENABLED: 1
       RUN_REPLICATION_CLICKHOUSE_URL: "http://${CLICKHOUSE_ADMIN_USER:-default}:${CLICKHOUSE_PASSWORD}@${DB_HOST}:8123"
       RUN_REPLICATION_LOG_LEVEL: info
-      # v4.5.8 opt-in: read realtime run data from the primary database.
+      # Realtime stays on Redis streams (v1) and Electric. Upstream now defaults to v2
+      # streams, which need an S2 service this stack does not run.
+      REALTIME_STREAMS_DEFAULT_VERSION: "${REALTIME_STREAMS_DEFAULT_VERSION:-v1}"
+      REALTIME_BACKEND_DEFAULT: "${REALTIME_BACKEND_DEFAULT:-electric}"
       REALTIME_BACKEND_NATIVE_RUN_READS_FROM_PRIMARY: "${REALTIME_BACKEND_NATIVE_RUN_READS_FROM_PRIMARY:-0}"
       APP_LOG_LEVEL: info
       TRIGGER_TELEMETRY_DISABLED: 0
@@ -190,7 +199,7 @@ services:
         max-file: "5"
 
   registry:
-    image: "registry:2"
+    image: "registry:3.1.4"
     entrypoint: /bin/sh
     command:
       - -c
@@ -198,7 +207,29 @@ services:
         apk add --no-cache apache2-utils
         mkdir -p /auth
         htpasswd -Bbn "$${REGISTRY_USERNAME}" "$${REGISTRY_PASSWORD}" > /auth/htpasswd
-        exec /entrypoint.sh /etc/docker/registry/config.yml
+        # registry 3 moved its default config to /etc/distribution; write our own.
+        cat > /tmp/registry.yml <<'CFG'
+        version: 0.1
+        log:
+          level: info
+          fields:
+            service: registry
+        storage:
+          cache:
+            blobdescriptor: inmemory
+          filesystem:
+            rootdirectory: /var/lib/registry
+        http:
+          addr: :5000
+          headers:
+            X-Content-Type-Options: [nosniff]
+        health:
+          storagedriver:
+            enabled: true
+            interval: 10s
+            threshold: 3
+        CFG
+        exec /entrypoint.sh /tmp/registry.yml
     networks:
       - default
       - dokploy-network

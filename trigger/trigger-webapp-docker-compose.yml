@@ -20,7 +20,7 @@ name: trigger-webapp
 
 services:
   trigger:
-    image: "ghcr.io/triggerdotdev/trigger.dev:v4.5.8"
+    image: "ghcr.io/triggerdotdev/trigger.dev:v4.8.10"
     container_name: ${CONTAINER_PREFIX}-trigger
     restart: unless-stopped
     depends_on:
@@ -69,15 +69,13 @@ services:
       DATABASE_CONNECTION_LIMIT: 1500
       DEFAULT_ENV_EXECUTION_CONCURRENCY_LIMIT: 1000
       DEFAULT_ORG_EXECUTION_CONCURRENCY_LIMIT: 3000
-      WORKER_CONCURRENCY: 50
+      COMMON_WORKER_CONCURRENCY_LIMIT: 50
       MAXIMUM_DEV_QUEUE_SIZE: 30000
       MAXIMUM_DEPLOYED_QUEUE_SIZE: 150000
       # Queue processing optimization (faster polling for heavy worker load)
-      MASTER_QUEUE_CONSUMERS_INTERVAL_MS: 250
-      MASTER_QUEUE_CONSUMER_DEQUEUE_COUNT: 50
-      MARQS_SHARED_WORKER_QUEUE_CONSUMER_INTERVAL_MS: 100
-      MARQS_SHARED_WORKER_QUEUE_MAX_MESSAGE_COUNT: 50
-      PROCESS_WORKER_QUEUE_DEBOUNCE_MS: 500
+      RUN_ENGINE_MASTER_QUEUE_CONSUMERS_INTERVAL_MS: 250
+      RUN_ENGINE_MASTER_QUEUE_CONSUMER_DEQUEUE_COUNT: 50
+      RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS: 500
       REMIX_APP_PORT: 3000
       # Domain-based URLs (set TRIGGER_DOMAIN in env)
       APP_ORIGIN: "https://${TRIGGER_DOMAIN}"
@@ -85,6 +83,8 @@ services:
       API_ORIGIN: "https://${TRIGGER_DOMAIN}"
       SESSION_SECRET: "${SESSION_SECRET}"
       MAGIC_LINK_SECRET: "${MAGIC_LINK_SECRET}"
+      # A magic link only works in the browser that asked for it.
+      MAGIC_LINK_SAME_BROWSER_REQUIRED: "${MAGIC_LINK_SAME_BROWSER_REQUIRED:-true}"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
       PROVIDER_SECRET: "${PROVIDER_SECRET}"
       COORDINATOR_SECRET: "${COORDINATOR_SECRET}"
@@ -105,6 +105,12 @@ services:
       OBJECT_STORE_BASE_URL: "http://minio:9000"
       OBJECT_STORE_ACCESS_KEY_ID: "${MINIO_ROOT_USER:-admin}"
       OBJECT_STORE_SECRET_ACCESS_KEY: "${MINIO_PASSWORD}"
+      # The artifacts service has its own variables and ignores OBJECT_STORE_*.
+      ARTIFACTS_OBJECT_STORE_BASE_URL: "http://minio:9000"
+      ARTIFACTS_OBJECT_STORE_ACCESS_KEY_ID: "${MINIO_ROOT_USER:-admin}"
+      ARTIFACTS_OBJECT_STORE_SECRET_ACCESS_KEY: "${MINIO_PASSWORD}"
+      ARTIFACTS_OBJECT_STORE_BUCKET: "${ARTIFACTS_OBJECT_STORE_BUCKET:-artifacts}"
+      ARTIFACTS_OBJECT_STORE_REGION: "${ARTIFACTS_OBJECT_STORE_REGION:-us-east-1}"
       GRACEFUL_SHUTDOWN_TIMEOUT: 30000
       NODE_MAX_OLD_SPACE_SIZE: "${NODE_MAX_OLD_SPACE_SIZE:-16384}"
       # Bootstrap is ENABLED - workers will get their token from this webapp
@@ -117,7 +123,10 @@ services:
       RUN_REPLICATION_ENABLED: 1
       RUN_REPLICATION_CLICKHOUSE_URL: "http://${CLICKHOUSE_ADMIN_USER:-default}:${CLICKHOUSE_PASSWORD}@clickhouse:8123"
       RUN_REPLICATION_LOG_LEVEL: info
-      # v4.5.8 opt-in: read realtime run data from the primary database.
+      # Realtime stays on Redis streams (v1) and Electric. Upstream now defaults to v2
+      # streams, which need an S2 service this stack does not run.
+      REALTIME_STREAMS_DEFAULT_VERSION: "${REALTIME_STREAMS_DEFAULT_VERSION:-v1}"
+      REALTIME_BACKEND_DEFAULT: "${REALTIME_BACKEND_DEFAULT:-electric}"
       REALTIME_BACKEND_NATIVE_RUN_READS_FROM_PRIMARY: "${REALTIME_BACKEND_NATIVE_RUN_READS_FROM_PRIMARY:-0}"
       APP_LOG_LEVEL: info
       TRIGGER_TELEMETRY_DISABLED: 0
@@ -154,7 +163,7 @@ services:
         max-file: "5"
 
   postgres:
-    image: postgres:14
+    image: "postgres:14.25"
     container_name: ${CONTAINER_PREFIX}-postgres
     restart: unless-stopped
     command:
@@ -216,7 +225,7 @@ services:
         max-file: "5"
 
   redis:
-    image: "redis:7"
+    image: "redis:7.4.12"
     container_name: ${CONTAINER_PREFIX}-redis
     restart: unless-stopped
     # Optimized for 8 vCPU / 32GB RAM - doubled resources for heavy worker polling
@@ -246,10 +255,8 @@ services:
         max-file: "5"
 
   electric:
-    # Overridable because electricsql/electric vanished from Docker Hub on 2026-09-28
-    # (electric-sql/electric#4822). The env template sets ELECTRIC_IMAGE to Electric's interim
-    # repository; a deployment that leaves it unset keeps running the image it already has.
-    image: "${ELECTRIC_IMAGE:-electricsql/electric:1.2.9}"
+    # ELECTRIC_IMAGE lets you pin another build without editing the compose.
+    image: "${ELECTRIC_IMAGE:-electricsql/electric:1.8.1}"
     container_name: ${CONTAINER_PREFIX}-electric
     restart: unless-stopped
     depends_on:
@@ -276,7 +283,7 @@ services:
         max-file: "5"
 
   clickhouse:
-    image: "clickhouse/clickhouse-server:25.8"
+    image: "clickhouse/clickhouse-server:26.3.77.6"
     container_name: ${CONTAINER_PREFIX}-clickhouse
     restart: unless-stopped
     ulimits:
@@ -329,6 +336,10 @@ services:
             <metric_log>
                 <flush_interval_milliseconds>60000</flush_interval_milliseconds>
             </metric_log>
+            <trace_log remove="1"/>
+            <opentelemetry_span_log remove="1"/>
+            <processors_profile_log remove="1"/>
+            <query_views_log remove="1"/>
             <query_log>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_log>
@@ -346,6 +357,10 @@ services:
                     <output_format_parallel_formatting>1</output_format_parallel_formatting>
                     <!-- FINAL query optimizations (7-30x faster for ReplacingMergeTree) -->
                     <do_not_merge_across_partitions_select_final>1</do_not_merge_across_partitions_select_final>
+                    <memory_profiler_step>0</memory_profiler_step>
+                    <memory_profiler_sample_probability>0</memory_profiler_sample_probability>
+                    <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+                    <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
                     <max_final_threads>8</max_final_threads>
                     <optimize_move_to_prewhere_if_final>1</optimize_move_to_prewhere_if_final>
                 </default>
@@ -373,7 +388,7 @@ services:
         max-file: "5"
 
   registry:
-    image: "registry:2"
+    image: "registry:3.1.4"
     container_name: ${CONTAINER_PREFIX}-registry
     restart: unless-stopped
     entrypoint: /bin/sh
@@ -383,7 +398,29 @@ services:
         apk add --no-cache apache2-utils
         mkdir -p /auth
         htpasswd -Bbn "$${REGISTRY_USERNAME}" "$${REGISTRY_PASSWORD}" > /auth/htpasswd
-        exec /entrypoint.sh /etc/docker/registry/config.yml
+        # registry 3 moved its default config to /etc/distribution; write our own.
+        cat > /tmp/registry.yml <<'CFG'
+        version: 0.1
+        log:
+          level: info
+          fields:
+            service: registry
+        storage:
+          cache:
+            blobdescriptor: inmemory
+          filesystem:
+            rootdirectory: /var/lib/registry
+        http:
+          addr: :5000
+          headers:
+            X-Content-Type-Options: [nosniff]
+        health:
+          storagedriver:
+            enabled: true
+            interval: 10s
+            threshold: 3
+        CFG
+        exec /entrypoint.sh /tmp/registry.yml
     expose:
       - "5000"
     networks:
@@ -409,11 +446,10 @@ services:
         max-file: "5"
 
   # MinIO pulled its images from Docker Hub and Quay in September 2026, and the
-  # bitnamilegacy build is frozen at mid-2025 with no security fixes. pgsty/minio is the
-  # maintained community fork: same env vars, same on-disk format, so the existing
-  # minio-data volume (written by bitnamilegacy/minio) is read as-is.
+  # pgsty/silo is the maintained community fork of MinIO (formerly pgsty/minio): same env vars
+  # and on-disk format, so an existing minio-data volume is read as-is. It ships mc.
   minio:
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     container_name: ${CONTAINER_PREFIX}-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -422,10 +458,9 @@ services:
       MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD}"
       MINIO_BROWSER: "on"
     volumes:
-      # Same volume the bitnami image mounted at /bitnami/minio/data; only the path changed.
       - "minio-data:/data"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 5s
       timeout: 10s
       retries: 5
@@ -436,9 +471,9 @@ services:
         max-size: "50m"
         max-file: "5"
 
-  # Creates the packets bucket (bitnami did this through MINIO_DEFAULT_BUCKETS).
+  # Creates the packets and artifacts buckets.
   minio-init:
-    image: pgsty/mc:RELEASE.2026-09-16T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     container_name: ${CONTAINER_PREFIX}-minio-init
     depends_on:
       minio:
@@ -450,6 +485,7 @@ services:
       - |
         mc alias set myminio http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
         mc mb --ignore-existing myminio/packets
+        mc mb --ignore-existing myminio/artifacts
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
       MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD}"

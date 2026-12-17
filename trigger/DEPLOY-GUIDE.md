@@ -1,77 +1,61 @@
 # Trigger.dev Distributed Deployment Guide (Dokploy)
 
-Deploy Trigger.dev v4.5.8 with a separate webapp server and worker server(s) using Dokploy.
+Deploy Trigger.dev v4.8.10 with a separate webapp server and worker server(s) using Dokploy.
 
-## MinIO Image Change (September 2026)
+## Upgrade an Existing Deployment to v4.8.10 (December 2026)
 
-MinIO removed its images from Docker Hub and Quay in September 2026. The `bitnamilegacy/minio`
-image this template used still pulls, but it has had no updates or security fixes since
-mid-2025. The `minio` service now runs `pgsty/minio`, a maintained community fork with the same
-environment variables and on-disk format. A new one-shot `minio-init` service (`pgsty/mc`)
-creates the `packets` bucket, a job the Bitnami image did through `MINIO_DEFAULT_BUCKETS`.
+These templates pin the webapp and supervisor images to `v4.8.10`. Review the
+[v4.8.10 release](https://github.com/triggerdotdev/trigger.dev/releases/tag/v4.8.10) and the
+releases between your version and it before upgrading. Every task project must already be on the
+Trigger.dev v4 SDK/CLI.
 
-For an existing deployment, paste the new compose and redeploy. No env changes are needed. The
-`minio-data` volume is reused as-is (only its mount path inside the container changed), so
-stored packets survive.
+| Service | Before | Now |
+|---------|--------|-----|
+| Webapp, supervisor | `v4.5.8` | `v4.8.10` |
+| PostgreSQL | `postgres:14` | `postgres:14.25` (same major version, data directory reused) |
+| Redis | `redis:7` | `redis:7.4.12` |
+| ClickHouse | `25.8` | `26.3.77.6` |
+| Electric | `1.2.9` | `1.8.1` |
+| Object storage | `pgsty/minio` + `pgsty/mc` | `pgsty/silo` (the same fork under its new name; `mc` is included) |
+| Registry | `registry:2` | `registry:3.1.4` |
+| Docker socket proxy | `latest` | `v0.5.0` |
 
-## ElectricSQL Image (September 2026)
+The datastores are part of the webapp compose, so they are upgraded with it; workers come last.
 
-The `electricsql/electric` repository has been missing from Docker Hub since 2026-09-28
-([electric-sql/electric#4822](https://github.com/electric-sql/electric/issues/4822)), so the
-pinned `electricsql/electric:1.2.9` cannot be pulled by a server that does not already have it.
-Electric publishes to `electricsql/electric-temp` until Docker restores the original, and that
-repository only carries `1.8.1`.
+1. Back up PostgreSQL, ClickHouse, the object storage volume, the registry volume and your current
+   Dokploy environment values. Take a server snapshot before the ClickHouse upgrade: 26.3 rewrites
+   metadata on first start, and going back to 25.8 on the same volume is not supported.
+2. Keep every secret, database password, the registry password and the worker token unchanged.
+3. Paste the new compose files and redeploy. Nothing has to change in the environment for the
+   version itself:
+   - The webapp compose uses the current Run Engine variable names (`COMMON_WORKER_CONCURRENCY_LIMIT`,
+     `RUN_ENGINE_MASTER_QUEUE_*`, `RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS`); the old
+     `WORKER_CONCURRENCY`, `MASTER_QUEUE_*`, `MARQS_*` names are ignored by this version.
+   - Realtime is pinned to what the stack runs: `REALTIME_STREAMS_DEFAULT_VERSION=v1` (Redis) and
+     `REALTIME_BACKEND_DEFAULT=electric`. Upstream's new default (v2 streams) needs an S2 service.
+   - The artifacts API gets its own `ARTIFACTS_OBJECT_STORE_*` settings and `minio-init` creates
+     the `artifacts` bucket next to `packets`. Without them `POST /api/v1/artifacts` answers 500.
+   - Registry 3 no longer reads `/etc/docker/registry/config.yml`; the compose writes its config
+     itself. The `registry-data` volume is reused.
+   - Electric has no volume. `ELECTRIC_IMAGE` is still read if you need to pin another build; the
+     `electricsql/electric-temp` workaround from September 2026 is gone, so delete that line from
+     your environment.
+   - ClickHouse no longer keeps `trace_log`, `opentelemetry_span_log`, `processors_profile_log`
+     and `query_views_log`, and the memory and query profilers are off. On a busy instance
+     `trace_log` grows by one row per 4 MB allocated and ends up starving the merge pool. Free the
+     space the old tables hold once, after the upgrade:
+     `docker exec <prefix>-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --query "DROP TABLE IF EXISTS system.trace_log SYNC"`
+     (repeat for the other three).
+4. The webapp entrypoint applies the PostgreSQL and ClickHouse migrations on start. Wait for its
+   healthcheck, then redeploy each worker.
+5. In each task project run `npx trigger.dev@4.8.10 update`, review the dependency changes and
+   redeploy with that CLI.
+6. Verify login, an existing run, a newly triggered run, task logs and a deploy (registry push
+   and pull).
 
-The compose reads the image from `ELECTRIC_IMAGE` and falls back to the old pin:
-
-- **New deployment:** `trigger-webapp.env` already sets
-  `ELECTRIC_IMAGE=electricsql/electric-temp:1.8.1`. Leave it in place.
-- **Existing deployment:** nothing to do. With `ELECTRIC_IMAGE` unset the compose keeps
-  `electricsql/electric:1.2.9`, which the server already has. If that image was removed
-  (`docker image prune`, a rebuilt server), add the line above to the env tab.
-
-Electric keeps no volume, so changing its version needs no migration. Delete the `ELECTRIC_IMAGE`
-line once `electricsql/electric` is back.
-
-## Upgrade an Existing v4.5.1 Deployment to v4.5.8
-
-These templates pin both the webapp and supervisor images to `v4.5.8`. Review the
-[v4.5.8 changelog](https://trigger.dev/changelog/v4-5-8) and
-[GitHub release](https://github.com/triggerdotdev/trigger.dev/releases/tag/v4.5.8)
-before upgrading.
-
-This path assumes every task project already uses the Trigger.dev v4 SDK/CLI.
-Trigger.dev 4.5.4 and later reject v3 triggers, deploys, and development sessions.
-
-1. Back up PostgreSQL, ClickHouse, MinIO, the registry, and your current Dokploy
-   environment values.
-2. Keep the existing `SESSION_SECRET`, `MAGIC_LINK_SECRET`, `ENCRYPTION_KEY`,
-   `MANAGED_WORKER_SECRET`, database passwords, registry password, and worker token
-   unchanged. Rotating them during an image upgrade can invalidate sessions, make
-   encrypted data unreadable, disconnect workers, or break existing volumes.
-3. Add `PROVIDER_SECRET` and `COORDINATOR_SECRET` to the webapp environment. Generate
-   a new value for each with `openssl rand -hex 16`.
-4. Add `REALTIME_BACKEND_NATIVE_RUN_READS_FROM_PRIMARY=0`. This v4.5.8 option is
-   disabled by default and does not need to be enabled for this single-primary
-   database topology.
-5. Keep `ALLOW_INSECURE_DEFAULT_SECRETS=0`. Trigger.dev 4.5.6 and later reject the
-   old published defaults. If the webapp reports a known-insecure default, rotate
-   the affected secret. Do not rotate an existing `ENCRYPTION_KEY` without a data
-   migration plan; set `ALLOW_INSECURE_DEFAULT_SECRETS=1` only as a temporary bridge.
-6. Replace the webapp compose with this version and redeploy it first. The webapp
-   entrypoint automatically applies the included PostgreSQL migration and any
-   ClickHouse migrations.
-7. After the webapp healthcheck passes, replace the worker compose and redeploy each
-   worker. Keep `MANAGED_WORKER_SECRET`, `REGISTRY_PASSWORD`, and
-   `TRIGGER_WORKER_TOKEN` unchanged.
-8. In each task project, run `npx trigger.dev@4.5.8 update`, review its dependency
-   changes, and redeploy with the v4.5.8 CLI.
-9. Verify login, an existing project/run, a newly triggered run, task logs, and
-   registry pulls. Then restore normal traffic.
-
-No database-service image change, S2 service, or additional migration command is
-required for this upgrade. Trigger.dev 4.5.8 still defaults to the Redis-backed v1
-realtime stream backend when the optional S2 variables are absent.
+**Not on v4.9 yet.** Upstream v4.9 removes Electric from its self-hosting stack and starts the
+supervisor differently. These templates stay on the 4.8 line until that migration has been
+tested; do not just change the tag.
 
 ## Architecture
 

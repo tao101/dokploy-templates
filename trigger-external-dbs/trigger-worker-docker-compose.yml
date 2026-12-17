@@ -12,7 +12,7 @@ name: trigger-worker
 
 services:
   supervisor:
-    image: "ghcr.io/triggerdotdev/supervisor:v4.5.8"
+    image: "ghcr.io/triggerdotdev/supervisor:v4.8.10"
     container_name: ${CONTAINER_PREFIX}-supervisor
     restart: unless-stopped
     depends_on:
@@ -98,7 +98,7 @@ services:
         max-file: "5"
 
   docker-proxy:
-    image: "tecnativa/docker-socket-proxy:latest"
+    image: "tecnativa/docker-socket-proxy:v0.5.0"
     container_name: ${CONTAINER_PREFIX}-docker-proxy
     restart: unless-stopped
     volumes:
