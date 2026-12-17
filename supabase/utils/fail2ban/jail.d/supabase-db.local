@@ -2,9 +2,14 @@
 # (Postgres direct, Supavisor session and transaction mode).
 #
 # Docker forwards published ports, so a ban in the host's INPUT chain would
-# block nothing. The ban goes into DOCKER-USER, where the port is the
-# container's own (5432 and 6543), not the published one. A banned address
-# loses the database ports only: websites and SSH keep working.
+# block nothing. The ban goes into DOCKER-USER, where the port is the one
+# inside the container, not the published one. A banned address loses the
+# database ports only: websites and SSH keep working.
+#
+# port= lists those ports inside the containers: 5432 and 6543 for Supavisor,
+# and the stack's POSTGRES_PORT for Postgres, which is 5432 unless it was
+# changed in the stack's env. A stack with another POSTGRES_PORT needs that
+# port added here, or direct logins to it are counted but never blocked.
 
 [supabase-db]
 enabled  = true

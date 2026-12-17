@@ -2,11 +2,14 @@
 # Installs brute-force protection for published Supabase database ports:
 # the failed-login collector (systemd service) and the fail2ban jail.
 #
-# Usage: sudo ./install.sh [--ignoreip "203.0.113.10 203.0.113.11"]
+# Usage: sudo ./install.sh [--ignoreip "203.0.113.10 203.0.113.11"] [--ports "5432,6543"]
 #
 # --ignoreip  public addresses that must never be banned (your other servers,
 #             an office). Only used when the jail file does not exist yet;
 #             later, edit /etc/fail2ban/jail.d/supabase-db.local.
+# --ports     database ports inside the containers that a ban blocks
+#             (default "5432,6543"). Add a stack's POSTGRES_PORT if its env
+#             changed it. Only used when the jail file does not exist yet.
 #
 # Safe to run again: it updates the collector and the filter, and keeps an
 # existing jail file.
@@ -14,13 +17,19 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXTRA_IGNORE=""
+PORTS="5432,6543"
 while [ $# -gt 0 ]; do
   case "$1" in
     --ignoreip) EXTRA_IGNORE="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --ports) PORTS="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+if ! [[ "$PORTS" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+  echo "--ports takes port numbers separated by commas, e.g. 5432,6543" >&2
+  exit 2
+fi
 
 if [ "$(id -u)" -ne 0 ]; then echo "run as root" >&2; exit 1; fi
 command -v docker >/dev/null || { echo "docker not found" >&2; exit 1; }
@@ -39,6 +48,12 @@ install -m 0755 "$HERE/supabase_db_authlog.py" /usr/local/sbin/supabase-db-authl
 install -m 0644 "$HERE/supabase-db-authlog.service" /etc/systemd/system/supabase-db-authlog.service
 install -m 0644 "$HERE/filter.d/supabase-db.conf" /etc/fail2ban/filter.d/supabase-db.conf
 install -m 0644 "$HERE/logrotate.d/supabase-db-auth" /etc/logrotate.d/supabase-db-auth
+# At boot, fail2ban restores unexpired bans into DOCKER-USER, which exists only
+# once Docker has started. Ordering matters only at boot, so fail2ban is not
+# restarted for it.
+install -d -m 0755 /etc/systemd/system/fail2ban.service.d
+printf '[Unit]\nAfter=docker.service\n' > /etc/systemd/system/fail2ban.service.d/supabase-db.conf
+chmod 0644 /etc/systemd/system/fail2ban.service.d/supabase-db.conf
 
 JAIL=/etc/fail2ban/jail.d/supabase-db.local
 if [ -e "$JAIL" ]; then
@@ -48,12 +63,7 @@ else
   if [ -n "$EXTRA_IGNORE" ]; then
     sed -i "s|^ignoreip = .*|& $EXTRA_IGNORE|" "$JAIL"
   fi
-# At boot, fail2ban restores unexpired bans into DOCKER-USER, which exists only
-# once Docker has started. Ordering matters only at boot, so fail2ban is not
-# restarted for it.
-install -d -m 0755 /etc/systemd/system/fail2ban.service.d
-printf '[Unit]\nAfter=docker.service\n' > /etc/systemd/system/fail2ban.service.d/supabase-db.conf
-chmod 0644 /etc/systemd/system/fail2ban.service.d/supabase-db.conf
+  sed -i "s|port=\"5432,6543\"|port=\"$PORTS\"|" "$JAIL"
 fi
 
 # fail2ban refuses to start a jail whose log file is missing

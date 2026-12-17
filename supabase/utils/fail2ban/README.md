@@ -10,7 +10,7 @@ It is a second layer. Keeping the ports on `127.0.0.1` or a private address, or 
 |-------|-------|--------------|
 | `supabase-db-authlog` | `/usr/local/sbin`, systemd service | Follows the logs of the `*-db` and `*-pooler` containers and writes one line per failed login to `/var/log/supabase-db-auth.log` |
 | filter `supabase-db` | `/etc/fail2ban/filter.d` | Reads that file |
-| jail `supabase-db` | `/etc/fail2ban/jail.d/supabase-db.local` | 3 failures in 10 minutes, ban for 1 hour in the `DOCKER-USER` chain, TCP ports 5432 and 6543 |
+| jail `supabase-db` | `/etc/fail2ban/jail.d/supabase-db.local` | 3 failures in 10 minutes, ban for 1 hour in the `DOCKER-USER` chain, TCP ports 5432 and 6543 inside the containers (`--ports`) |
 | logrotate rule | `/etc/logrotate.d` | Weekly, 8 files |
 | fail2ban boot order | `/etc/systemd/system/fail2ban.service.d/supabase-db.conf` | Starts fail2ban after Docker, so bans still running at a reboot go back into `DOCKER-USER` |
 
@@ -26,6 +26,8 @@ sudo ./install.sh --ignoreip "203.0.113.10 203.0.113.11"
 ```
 
 `--ignoreip` takes the public addresses that must never be banned: your other servers, CI, an office with a fixed address. The server itself, private networks and Docker networks are always ignored. Later changes go in `/etc/fail2ban/jail.d/supabase-db.local`, followed by `sudo fail2ban-client reload supabase-db`.
+
+`--ports` takes the database ports a ban blocks, as they are **inside** the containers, not the published ones; the default is `5432,6543`. Postgres listens on the stack's `POSTGRES_PORT`, so 5432 only changes when `POSTGRES_PORT` was changed in the stack's env. A stack with another `POSTGRES_PORT` needs that port in the list, for example `--ports "5432,5433,6543"`, or direct logins to it are counted but never blocked. Like `--ignoreip`, it is only used when the jail file does not exist yet.
 
 ## Check that it works
 
@@ -52,9 +54,9 @@ A ban only shows in `fail2ban-client status` and in a connection that times out.
 
 `psql` and other libpq clients try a password twice (with TLS, then without), which writes two log entries. The collector counts that pair once, so three wrong passwords are three failures whatever the client.
 
-Failures from private and Docker addresses are not written: they come from other containers on the server.
-
 Lines written within 5 ms of each other are treated as one write. For Postgres one failure is counted per run of lines, for the first address the server wrote; for Supavisor a failure is counted only when the failure line is followed by a pause.
+
+Failures from private and Docker addresses are not written: they come from other containers on the server.
 
 ## Limits
 
@@ -64,11 +66,11 @@ Lines written within 5 ms of each other are treated as one write. For Postgres o
   sudo ip6tables -I INPUT -p tcp -m multiport --dports 5432,5433,6543 -j DROP
   ```
 
-- **The ban covers the database ports of every stack on the server**, because behind Docker's port mapping they are all 5432 and 6543. An address banned for wrong logins on a staging database cannot reach the production database either until the ban ends.
+- **The ban covers the database ports of every stack on the server**, because the ports inside the containers are the same for every stack: 5432 and 6543, unless a stack changed its `POSTGRES_PORT` (see `--ports`). An address banned for wrong logins on a staging database cannot reach the production database either until the ban ends.
 - **Log text is partly chosen by the client.** User, database and application names are written to the log as sent, line breaks included. The collector only takes the address from the part of an entry the server writes itself, and the tests in `tests/` cover the known ways to forge one. Treat the ignore list as the guarantee: an address on it cannot be banned whatever the log says.
+- **Busy logs.** Two clients whose log lines fall within the same 5 ms are counted as one, for the first address (Postgres), and a Supavisor failure that is directly followed by another log line is not counted. A client that keeps the log busy without a 5 ms pause is counted once per run (Postgres) or not until the next pause (Supavisor). This is the price of never trusting text the client can put in the log.
 - **Other databases are not covered.** The official `postgres` image does not log the client address by default, and MySQL, Redis and ClickHouse are not read at all.
 
-- **Busy logs.** Two clients whose log lines fall within the same 5 ms are counted as one, for the first address (Postgres), and a Supavisor failure that is directly followed by another log line is not counted. A client that keeps the log busy without a 5 ms pause is counted once per run (Postgres) or not until the next pause (Supavisor). This is the price of never trusting text the client can put in the log.
 ## Tests
 
 ```bash
