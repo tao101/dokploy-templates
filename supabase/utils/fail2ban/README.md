@@ -54,6 +54,8 @@ A ban only shows in `fail2ban-client status` and in a connection that times out.
 
 Failures from private and Docker addresses are not written: they come from other containers on the server.
 
+Lines written within 5 ms of each other are treated as one write. For Postgres one failure is counted per run of lines, for the first address the server wrote; for Supavisor a failure is counted only when the failure line is followed by a pause.
+
 ## Limits
 
 - **IPv6.** Docker publishes ports on IPv6 too, and for a container on an IPv4-only network it hides the client address behind the bridge gateway. Such a login cannot be attributed, so it is never banned. If the server has a public IPv6 address, close the published database ports for IPv6 (replace the ports with your published ones and make the rule persistent):
@@ -66,6 +68,7 @@ Failures from private and Docker addresses are not written: they come from other
 - **Log text is partly chosen by the client.** User, database and application names are written to the log as sent, line breaks included. The collector only takes the address from the part of an entry the server writes itself, and the tests in `tests/` cover the known ways to forge one. Treat the ignore list as the guarantee: an address on it cannot be banned whatever the log says.
 - **Other databases are not covered.** The official `postgres` image does not log the client address by default, and MySQL, Redis and ClickHouse are not read at all.
 
+- **Busy logs.** Two clients whose log lines fall within the same 5 ms are counted as one, for the first address (Postgres), and a Supavisor failure that is directly followed by another log line is not counted. A client that keeps the log busy without a 5 ms pause is counted once per run (Postgres) or not until the next pause (Supavisor). This is the price of never trusting text the client can put in the log.
 ## Tests
 
 ```bash
