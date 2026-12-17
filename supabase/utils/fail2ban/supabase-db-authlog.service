@@ -10,6 +10,9 @@ ExecStart=/usr/local/sbin/supabase-db-authlog
 Restart=always
 RestartSec=5
 Nice=10
+# A log file the collector has to create itself, for example during a
+# rotation, must not be readable by everyone.
+UMask=0027
 # Optional settings, see the top of /usr/local/sbin/supabase-db-authlog
 EnvironmentFile=-/etc/default/supabase-db-authlog
 
