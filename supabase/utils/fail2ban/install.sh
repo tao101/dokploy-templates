@@ -71,15 +71,20 @@ JAIL=/etc/fail2ban/jail.d/supabase-db.local
 if [ -e "$JAIL" ]; then
   echo "keeping existing $JAIL"
 else
-  install -m 0644 "$HERE/jail.d/supabase-db.local" "$JAIL"
+  # Edit a copy and install it only once the port list is verified: a jail
+  # left behind with the wrong ports would be kept as is by the next run.
+  JAIL_TMP="$(mktemp)"
+  trap 'rm -f "$JAIL_TMP"' EXIT
+  cat "$HERE/jail.d/supabase-db.local" > "$JAIL_TMP"
   if [ -n "$EXTRA_IGNORE" ]; then
-    sed -i "s|^ignoreip = .*|& $EXTRA_IGNORE|" "$JAIL"
+    sed -i "s|^ignoreip = .*|& $EXTRA_IGNORE|" "$JAIL_TMP"
   fi
-  sed -i "s|port=\"5432,6543\"|port=\"$PORTS\"|" "$JAIL"
-  if [[ "$(<"$JAIL")" != *"port=\"$PORTS\""* ]]; then
+  sed -i "s|port=\"5432,6543\"|port=\"$PORTS\"|" "$JAIL_TMP"
+  if [[ "$(<"$JAIL_TMP")" != *"port=\"$PORTS\""* ]]; then
     echo "could not set port=\"$PORTS\" in $JAIL; set it by hand and restart fail2ban" >&2
     exit 1
   fi
+  install -m 0644 "$JAIL_TMP" "$JAIL"
 fi
 
 # fail2ban refuses to start a jail whose log file is missing
