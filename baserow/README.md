@@ -85,7 +85,7 @@ The deploy will refuse to start until these are populated.
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `BASEROW_VERSION` | `2.2.2` | Pin the image tag so redeploys don't pull a new major silently |
+| `BASEROW_VERSION` | `3.0.1` | Pin the image tag so redeploys don't pull a new major silently |
 | `CONTAINER_PREFIX` | `baserow` | Lets multiple Baserow stacks live on the same Dokploy host |
 | `BASEROW_ENABLE_SECURE_PROXY_SSL_HEADER` | `true` | Tells Django that Traefik already terminated TLS |
 | `BASEROW_BACKEND_LOG_LEVEL` | `INFO` | Drop to `WARNING` in production to reduce log volume |

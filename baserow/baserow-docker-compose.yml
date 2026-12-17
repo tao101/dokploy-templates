@@ -119,6 +119,11 @@ x-backend-variables: &backend-variables
   # `=` blanks — Baserow checks `if "DATABASE_URL" in os.environ` and
   # would parse the empty string as a connection URL and crash.
   BASEROW_JWT_SIGNING_KEY:
+  BASEROW_ROTATE_REFRESH_TOKENS:
+  # 3.0: key for stored MCP credentials. Derived from SECRET_KEY when unset.
+  BASEROW_ENCRYPTION_KEY:
+  BASEROW_ENCRYPTION_KEY_FALLBACKS:
+  SECRET_KEY_FALLBACKS:
   BASEROW_EXTRA_PUBLIC_URLS:
   BASEROW_EXTRA_ALLOWED_HOSTS:
   BASEROW_ENABLE_SECURE_PROXY_SSL_HEADER:
@@ -181,6 +186,7 @@ x-backend-variables: &backend-variables
 
   # Webhooks
   BASEROW_WEBHOOKS_ALLOW_PRIVATE_ADDRESS:
+  BASEROW_INTEGRATIONS_ALLOW_PRIVATE_ADDRESS:
   BASEROW_WEBHOOKS_MAX_RETRIES_PER_CALL:
 
   # AI integrations
@@ -228,7 +234,7 @@ services:
   # ───────────────────────────────────────────────────────────────────
   caddy:
     container_name: ${CONTAINER_PREFIX:-baserow}-caddy
-    image: caddy:2.10.2
+    image: caddy:2.11.7
     restart: unless-stopped
     environment:
       BASEROW_CADDY_ADDRESSES: ${BASEROW_CADDY_ADDRESSES:-:80}
@@ -279,7 +285,7 @@ services:
   # ───────────────────────────────────────────────────────────────────
   backend:
     container_name: ${CONTAINER_PREFIX:-baserow}-backend
-    image: baserow/backend:${BASEROW_VERSION:-2.2.2}
+    image: baserow/backend:${BASEROW_VERSION:-3.0.1}
     restart: unless-stopped
     environment:
       <<: *backend-variables
@@ -306,7 +312,7 @@ services:
   # ───────────────────────────────────────────────────────────────────
   web-frontend:
     container_name: ${CONTAINER_PREFIX:-baserow}-web-frontend
-    image: baserow/web-frontend:${BASEROW_VERSION:-2.2.2}
+    image: baserow/web-frontend:${BASEROW_VERSION:-3.0.1}
     restart: unless-stopped
     environment:
       BASEROW_PUBLIC_URL: ${BASEROW_PUBLIC_URL:-http://localhost}
@@ -327,6 +333,7 @@ services:
       FEATURE_FLAGS:
       ADDITIONAL_MODULES:
       BASEROW_MAX_IMPORT_FILE_SIZE_MB:
+      BASEROW_MAX_SNAPSHOTS_PER_WORKSPACE:
       BASEROW_MAX_SNAPSHOTS_PER_GROUP:
       BASEROW_OSS_ONLY:
       POSTHOG_PROJECT_API_KEY:
@@ -336,7 +343,7 @@ services:
       backend:
         condition: service_started
     healthcheck:
-      # The 2.2.2 web-frontend image no longer ships a `web-frontend-healthcheck`
+      # The web-frontend image no longer ships a `web-frontend-healthcheck`
       # entrypoint subcommand (older docs reference it). Probe the Nitro server
       # directly. The frontend SSRs every URL, so any 200 path is fine — `/login`
       # is one of the lightest. Run inside the container with node since the
@@ -356,7 +363,7 @@ services:
   # ───────────────────────────────────────────────────────────────────
   celery:
     container_name: ${CONTAINER_PREFIX:-baserow}-celery
-    image: baserow/backend:${BASEROW_VERSION:-2.2.2}
+    image: baserow/backend:${BASEROW_VERSION:-3.0.1}
     restart: unless-stopped
     command: celery-worker
     environment:
@@ -393,9 +400,11 @@ services:
   # ───────────────────────────────────────────────────────────────────
   celery-export-worker:
     container_name: ${CONTAINER_PREFIX:-baserow}-celery-export
-    image: baserow/backend:${BASEROW_VERSION:-2.2.2}
+    image: baserow/backend:${BASEROW_VERSION:-3.0.1}
     restart: unless-stopped
     command: celery-exportworker
+    # Long exports get time to finish before the container is stopped.
+    stop_grace_period: 120s
     environment:
       <<: *backend-variables
     depends_on:
@@ -424,7 +433,7 @@ services:
   # ───────────────────────────────────────────────────────────────────
   celery-beat-worker:
     container_name: ${CONTAINER_PREFIX:-baserow}-celery-beat
-    image: baserow/backend:${BASEROW_VERSION:-2.2.2}
+    image: baserow/backend:${BASEROW_VERSION:-3.0.1}
     restart: unless-stopped
     command: celery-beat
     stop_signal: SIGQUIT
