@@ -66,32 +66,16 @@ sudo swapoff -a
 sudo sed -i '/\sswap\s/s/^/#/' /etc/fstab
 ```
 
-## 5. Firewall — Restrict Port 8020
+## 5. Firewall — Nothing to Open
 
-The supervisor exposes port 8020 (workload API) which the webapp server needs to reach. Restrict access to the webapp server IP only.
+The supervisor's port 8020 (workload API) is used by the task containers on the same server, over
+the Docker network they share with it. The webapp never connects to the worker: the supervisor pulls
+work from the webapp over HTTPS (`TRIGGER_API_URL`). The compose therefore publishes 8020 on
+`127.0.0.1` only, and a worker server needs **no inbound port** besides SSH.
 
-Replace `WEBAPP_IP` with the actual IP of your webapp server.
-
-### Option A: ufw (Ubuntu/Debian)
-
-```bash
-sudo ufw allow from WEBAPP_IP to any port 8020 comment "Trigger.dev webapp -> supervisor"
-sudo ufw deny 8020 comment "Block all other access to supervisor API"
-```
-
-### Option B: firewalld (RHEL/CentOS/Fedora)
-
-```bash
-sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=WEBAPP_IP port protocol=tcp port=8020 accept'
-sudo firewall-cmd --reload
-```
-
-### Option C: iptables (fallback)
-
-```bash
-sudo iptables -A INPUT -p tcp --dport 8020 -s WEBAPP_IP -j ACCEPT
-sudo iptables -A INPUT -p tcp --dport 8020 -j DROP
-```
+If you have a reason to reach the workload API from another host, set `SUPERVISOR_BIND_ADDRESS`
+to a private network address of the worker. Do not use `0.0.0.0`: Docker publishes ports ahead of
+`ufw`, so a host firewall rule does not close a port published on a public address.
 
 ## 6. Verify
 
@@ -104,17 +88,10 @@ ulimit -n
 docker --version
 ```
 
-Check firewall rules:
+Check that the supervisor port is only published on loopback:
 
 ```bash
-# ufw
-sudo ufw status | grep 8020
-
-# firewalld
-sudo firewall-cmd --list-rich-rules
-
-# iptables
-sudo iptables -L -n | grep 8020
+docker ps --filter name=supervisor --format '{{.Ports}}'   # 127.0.0.1:8020->8020/tcp
 ```
 
 Expected:
@@ -125,4 +102,4 @@ Expected:
 - `tcp_tw_reuse = 1`
 - `ip_local_port_range = 1024 65535`
 - No swap entries
-- Port 8020 allowed from webapp IP only
+- Port 8020 published on `127.0.0.1` only

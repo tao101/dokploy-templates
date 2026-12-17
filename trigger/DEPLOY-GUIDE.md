@@ -1,77 +1,79 @@
 # Trigger.dev Distributed Deployment Guide (Dokploy)
 
-Deploy Trigger.dev v4.5.8 with a separate webapp server and worker server(s) using Dokploy.
+Deploy Trigger.dev v4.8.10 with a separate webapp server and worker server(s) using Dokploy.
 
-## MinIO Image Change (September 2026)
+## Upgrade an Existing Deployment to v4.8.10 (December 2026)
 
-MinIO removed its images from Docker Hub and Quay in September 2026. The `bitnamilegacy/minio`
-image this template used still pulls, but it has had no updates or security fixes since
-mid-2025. The `minio` service now runs `pgsty/minio`, a maintained community fork with the same
-environment variables and on-disk format. A new one-shot `minio-init` service (`pgsty/mc`)
-creates the `packets` bucket, a job the Bitnami image did through `MINIO_DEFAULT_BUCKETS`.
+These templates pin the webapp and supervisor images to `v4.8.10`. Review the
+[v4.8.10 release](https://github.com/triggerdotdev/trigger.dev/releases/tag/v4.8.10) and the
+releases between your version and it before upgrading. Every task project must already be on the
+Trigger.dev v4 SDK/CLI.
 
-For an existing deployment, paste the new compose and redeploy. No env changes are needed. The
-`minio-data` volume is reused as-is (only its mount path inside the container changed), so
-stored packets survive.
+| Service | Before | Now |
+|---------|--------|-----|
+| Webapp, supervisor | `v4.5.8` | `v4.8.10` |
+| PostgreSQL | `postgres:14` | `postgres:14.25` (same major version, data directory reused) |
+| Redis | `redis:7` | `redis:7.4.12` |
+| ClickHouse | `25.8` | `26.3.77.6` |
+| Electric | `1.2.9` | `1.8.1` |
+| Object storage | `pgsty/minio` + `pgsty/mc` | `pgsty/silo` (the same fork under its new name; `mc` is included) |
+| Registry | `registry:2` | `registry:3.1.4` |
+| Docker socket proxy | `latest` | `v0.5.0` |
 
-## ElectricSQL Image (September 2026)
+The datastores are part of the webapp compose, so they are upgraded with it; workers come last.
 
-The `electricsql/electric` repository has been missing from Docker Hub since 2026-09-28
-([electric-sql/electric#4822](https://github.com/electric-sql/electric/issues/4822)), so the
-pinned `electricsql/electric:1.2.9` cannot be pulled by a server that does not already have it.
-Electric publishes to `electricsql/electric-temp` until Docker restores the original, and that
-repository only carries `1.8.1`.
+1. Back up PostgreSQL, ClickHouse, the object storage volume, the registry volume and your current
+   Dokploy environment values. Take a server snapshot before the ClickHouse upgrade: 26.3 rewrites
+   metadata on first start, and going back to 25.8 on the same volume is not supported.
+2. Keep every secret, database password, the registry password and the worker token unchanged.
+3. Paste the new compose files and redeploy. Nothing has to change in the environment for the
+   version itself (see "Security Defaults" below for the variables that are now required:
+   `WHITELISTED_EMAILS`):
+   - The webapp compose uses the current Run Engine variable names (`COMMON_WORKER_CONCURRENCY_LIMIT`,
+     `RUN_ENGINE_MASTER_QUEUE_*`, `RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS`); the old
+     `WORKER_CONCURRENCY`, `MASTER_QUEUE_*`, `MARQS_*` names are ignored by this version.
+   - Realtime is pinned to what the stack runs: `REALTIME_STREAMS_DEFAULT_VERSION=v1` (Redis) and
+     `REALTIME_BACKEND_DEFAULT=electric`. Upstream's new default (v2 streams) needs an S2 service.
+   - The artifacts API gets its own `ARTIFACTS_OBJECT_STORE_*` settings and `minio-init` creates
+     the `artifacts` bucket next to `packets`. Without them `POST /api/v1/artifacts` answers 500.
+   - Registry 3 no longer reads `/etc/docker/registry/config.yml`; the compose writes its config
+     itself. The `registry-data` volume is reused.
+   - Electric has no volume. `ELECTRIC_IMAGE` is still read if you need to pin another build; the
+     `electricsql/electric-temp` workaround from September 2026 is gone, so delete that line from
+     your environment.
+   - ClickHouse no longer keeps `trace_log`, `opentelemetry_span_log`, `processors_profile_log`
+     and `query_views_log`, and the memory and query profilers are off. On a busy instance
+     `trace_log` grows by one row per 4 MB allocated and ends up starving the merge pool. Free the
+     space the old tables hold once, after the upgrade:
+     `docker exec <prefix>-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --query "DROP TABLE IF EXISTS system.trace_log SYNC"`
+     (repeat for the other three).
+4. The webapp entrypoint applies the PostgreSQL and ClickHouse migrations on start. Wait for its
+   healthcheck, then redeploy each worker.
+5. In each task project run `npx trigger.dev@4.8.10 update`, review the dependency changes and
+   redeploy with that CLI.
+6. Verify login, an existing run, a newly triggered run, task logs and a deploy (registry push
+   and pull).
 
-The compose reads the image from `ELECTRIC_IMAGE` and falls back to the old pin:
+**Not on v4.9 yet.** Upstream v4.9 removes Electric from its self-hosting stack and starts the
+supervisor differently. These templates stay on the 4.8 line until that migration has been
+tested; do not just change the tag.
 
-- **New deployment:** `trigger-webapp.env` already sets
-  `ELECTRIC_IMAGE=electricsql/electric-temp:1.8.1`. Leave it in place.
-- **Existing deployment:** nothing to do. With `ELECTRIC_IMAGE` unset the compose keeps
-  `electricsql/electric:1.2.9`, which the server already has. If that image was removed
-  (`docker image prune`, a rebuilt server), add the line above to the env tab.
+## Security Defaults
 
-Electric keeps no volume, so changing its version needs no migration. Delete the `ELECTRIC_IMAGE`
-line once `electricsql/electric` is back.
-
-## Upgrade an Existing v4.5.1 Deployment to v4.5.8
-
-These templates pin both the webapp and supervisor images to `v4.5.8`. Review the
-[v4.5.8 changelog](https://trigger.dev/changelog/v4-5-8) and
-[GitHub release](https://github.com/triggerdotdev/trigger.dev/releases/tag/v4.5.8)
-before upgrading.
-
-This path assumes every task project already uses the Trigger.dev v4 SDK/CLI.
-Trigger.dev 4.5.4 and later reject v3 triggers, deploys, and development sessions.
-
-1. Back up PostgreSQL, ClickHouse, MinIO, the registry, and your current Dokploy
-   environment values.
-2. Keep the existing `SESSION_SECRET`, `MAGIC_LINK_SECRET`, `ENCRYPTION_KEY`,
-   `MANAGED_WORKER_SECRET`, database passwords, registry password, and worker token
-   unchanged. Rotating them during an image upgrade can invalidate sessions, make
-   encrypted data unreadable, disconnect workers, or break existing volumes.
-3. Add `PROVIDER_SECRET` and `COORDINATOR_SECRET` to the webapp environment. Generate
-   a new value for each with `openssl rand -hex 16`.
-4. Add `REALTIME_BACKEND_NATIVE_RUN_READS_FROM_PRIMARY=0`. This v4.5.8 option is
-   disabled by default and does not need to be enabled for this single-primary
-   database topology.
-5. Keep `ALLOW_INSECURE_DEFAULT_SECRETS=0`. Trigger.dev 4.5.6 and later reject the
-   old published defaults. If the webapp reports a known-insecure default, rotate
-   the affected secret. Do not rotate an existing `ENCRYPTION_KEY` without a data
-   migration plan; set `ALLOW_INSECURE_DEFAULT_SECRETS=1` only as a temporary bridge.
-6. Replace the webapp compose with this version and redeploy it first. The webapp
-   entrypoint automatically applies the included PostgreSQL migration and any
-   ClickHouse migrations.
-7. After the webapp healthcheck passes, replace the worker compose and redeploy each
-   worker. Keep `MANAGED_WORKER_SECRET`, `REGISTRY_PASSWORD`, and
-   `TRIGGER_WORKER_TOKEN` unchanged.
-8. In each task project, run `npx trigger.dev@4.5.8 update`, review its dependency
-   changes, and redeploy with the v4.5.8 CLI.
-9. Verify login, an existing project/run, a newly triggered run, task logs, and
-   registry pulls. Then restore normal traffic.
-
-No database-service image change, S2 service, or additional migration command is
-required for this upgrade. Trigger.dev 4.5.8 still defaults to the Redis-backed v1
-realtime stream backend when the optional S2 variables are absent.
+- **Secrets are required.** The env templates ship blank secrets and the compose refuses to
+  deploy while one is blank (`required variable ... is missing a value`). Generate each with
+  `openssl rand -hex 16`. Existing deployments already have them set.
+- **Sign-in is closed by default.** `WHITELISTED_EMAILS` is required: a regex of the email
+  addresses that may log in, for example `.*@yourcompany\.com`. Without it anyone who reaches the
+  login page can create an account and an organisation on your instance. `ADMIN_EMAILS` (optional)
+  promotes matching users to admin; leave it empty unless you need it.
+- **Magic links only work in the browser that requested them**
+  (`MAGIC_LINK_SAME_BROWSER_REQUIRED=true`).
+- **Workers accept no inbound connections.** The supervisor port 8020 is published on
+  `127.0.0.1`; task containers reach it over `dokploy-network`.
+- **The datastores are not published on the host.** Postgres, Redis, ClickHouse, Electric and
+  MinIO are only reachable on the compose network.
+- Only ports 80/443 (Traefik) and SSH need to be open on either server.
 
 ## Architecture
 
@@ -79,7 +81,7 @@ realtime stream backend when the optional S2 variables are absent.
 [Webapp Server]                         [Worker Server]
 trigger:3000 (HTTPS, public)  <------   supervisor (connects via TRIGGER_API_URL)
 postgres:5432                           supervisor:8020 (workload API)
-redis:6379                     ------>  (webapp calls supervisor:8020)
+redis:6379                              (task containers only, not published)
 clickhouse:8123                         docker-proxy:2375
 electric:3000                           /var/run/docker.sock
 minio:9000                              |
@@ -88,7 +90,7 @@ registry:5000 (HTTPS, public)           task containers (spawned)
 
 **Communication flow:**
 - **Worker -> Webapp**: HTTPS via public `TRIGGER_API_URL` (no firewall issue)
-- **Webapp -> Worker**: HTTP to supervisor port 8020 (needs firewall rule on worker server)
+- **Webapp -> Worker**: none. The supervisor pulls work from the webapp; port 8020 is for the task containers on the worker itself.
 - **Worker -> Registry**: HTTPS via public `DOCKER_REGISTRY_URL` (pulls task images)
 
 ## Prerequisites
@@ -217,11 +219,9 @@ If you don't see the worker token in the logs, you can also find it in the Trigg
 ## Step 5: Prepare the Worker Server
 
 1. Run **[`../SERVER-SETUP.md`](../SERVER-SETUP.md)** first (system updates, Dokploy install, Docker daemon tuning, kernel params, file descriptors, swap, firewall, NTP).
-2. Then run **`server-setup-worker.md`** on the worker server for worker-specific tuning: ephemeral port range expansion (`ip_local_port_range`) and port 8020 firewall rules.
+2. Then run **`server-setup-worker.md`** on the worker server for worker-specific tuning: ephemeral port range expansion (`ip_local_port_range`).
 
-Replace `WEBAPP_IP` with your webapp server's actual IP address in the firewall commands.
-
-Verify output shows all expected values and firewall rules are applied.
+Verify output shows all expected values.
 
 ## Step 6: Deploy Worker on Dokploy
 
@@ -278,20 +278,15 @@ curl -s https://trigger.yourdomain.com/api/v1/health
 
 Should return a 200 response. This is the public HTTPS endpoint - no special firewall rules needed.
 
-### 7.2 Webapp -> Worker Supervisor (Port 8020)
+### 7.2 Supervisor Health (on the worker)
 
-The webapp needs to reach the supervisor's workload API on port 8020. The worker compose publishes this port to the host (`ports: ["8020:8020"]`), and the firewall rule from `server-setup-worker.md` restricts access to the webapp IP only.
-
-From the webapp server, verify connectivity:
+The webapp does not connect to the worker. Check the supervisor on the worker server itself:
 
 ```bash
-curl -s http://<worker-server-ip>:8020/health
+curl -s http://127.0.0.1:8020/health
 ```
 
-Should return a 200 response. If it times out, check:
-- Firewall on worker server allows webapp IP on port 8020 (set in `server-setup-worker.md`)
-- The supervisor container is running and healthy
-- Port 8020 is published (verify with `docker port <supervisor-container>`)
+Should return a 200 response. If not, check that the supervisor container is running and healthy.
 
 ### 7.3 Worker -> Registry (HTTPS)
 
@@ -374,15 +369,14 @@ BACKUP_S3_REGION=us-east-1
 - Check DNS resolution: `nslookup trigger.yourdomain.com` from worker server
 - Verify the webapp's trigger service is running: `docker ps | grep trigger`
 
-### Webapp can't reach supervisor on port 8020
+### Tasks stay queued
 
 **Symptom:** Tasks stay in "queued" state, never start executing.
 
 **Fix:**
-- Check firewall on worker server: `sudo ufw status` (or `firewall-cmd --list-all`)
-- Verify webapp IP is allowed on port 8020
-- Test from webapp server: `curl http://<worker-ip>:8020/health`
-- Check supervisor is running: `docker ps | grep supervisor`
+- Check the supervisor logs on the worker: it must be dequeuing from `TRIGGER_API_URL` without auth errors (`TRIGGER_WORKER_TOKEN`, `MANAGED_WORKER_SECRET`).
+- From the worker, `curl -s -o /dev/null -w '%{http_code}' $TRIGGER_API_URL/healthcheck` must print 200.
+- The worker must be able to pull from the registry (`DOCKER_REGISTRY_URL`, `REGISTRY_PASSWORD`).
 
 ### Worker token invalid
 
@@ -438,5 +432,5 @@ BACKUP_S3_REGION=us-east-1
 | `trigger-worker-docker-compose.yml` | Worker compose (supervisor, docker-proxy) |
 | `trigger-worker.env` | Worker environment with matching secrets and scaling settings |
 | `server-setup-webapp.md` | Host kernel tuning commands for webapp server |
-| `server-setup-worker.md` | Host kernel tuning + firewall commands for worker server |
+| `server-setup-worker.md` | Host kernel tuning for worker server |
 | `DEPLOY-GUIDE.md` | This guide |

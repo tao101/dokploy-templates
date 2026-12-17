@@ -129,7 +129,7 @@ Sign both with HS256 using your `JWT_SECRET`. You can use [jwt.io](https://jwt.i
 | `JWT_SECRET` | Your generated JWT secret |
 | `ANON_KEY` | Your generated anon JWT |
 | `SERVICE_ROLE_KEY` | Your generated service_role JWT |
-| `DASHBOARD_USERNAME` | Change from `supabase` to your username |
+| `DASHBOARD_USERNAME` | Your own user name (not `admin` or `supabase`) |
 | `DASHBOARD_PASSWORD` | Your generated password |
 | `SECRET_KEY_BASE` | Your generated 64-char hex string |
 | `VAULT_ENC_KEY` | Your generated 32-char string |
@@ -147,7 +147,7 @@ Sign both with HS256 using your `JWT_SECRET`. You can use [jwt.io](https://jwt.i
 | `SUPABASE_PUBLIC_URL` | `https://supabase.yourdomain.com` |
 | `API_EXTERNAL_URL` | `https://supabase.yourdomain.com/auth/v1` (note the `/auth/v1` suffix) |
 | `SITE_URL` | `https://yourapp.com` (your frontend app URL) |
-| `ADDITIONAL_REDIRECT_URLS` | `https://supabase.yourdomain.com/*,https://yourapp.com/*` |
+| `ADDITIONAL_REDIRECT_URLS` | `https://yourapp.com/auth/callback` (exact URLs of your app; never the Supabase host or `localhost`) |
 
 ### Optimized Variant Only
 
@@ -210,7 +210,8 @@ Update these env vars to match your domain, then **redeploy**:
 SUPABASE_HOST=supabase.yourdomain.com
 API_EXTERNAL_URL=https://supabase.yourdomain.com/auth/v1
 SUPABASE_PUBLIC_URL=https://supabase.yourdomain.com
-ADDITIONAL_REDIRECT_URLS=https://supabase.yourdomain.com/*,https://yourapp.com/*
+SITE_URL=https://yourapp.com
+ADDITIONAL_REDIRECT_URLS=https://yourapp.com/auth/callback
 ```
 
 ---
@@ -229,15 +230,17 @@ All 13 long-running containers should show `(healthy)`. The `db-jwt-reset` job l
 
 ### Test direct database access
 
+Run these two on the server: the database ports are bound to `127.0.0.1` by default ([Database ports](README.md#database-ports)). Use the port numbers from your env (`POSTGRES_DIRECT_PORT`, `POOLER_PROXY_PORT_TRANSACTION`).
+
 ```bash
-psql "postgresql://postgres:YOUR_PASSWORD@YOUR_SERVER_IP:5435/postgres" \
+psql "postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5435/postgres" \
   -c "SELECT version();"
 ```
 
 ### Test pooler (Supavisor)
 
 ```bash
-psql "postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@YOUR_SERVER_IP:6544/postgres?pgbouncer=true" \
+psql "postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@127.0.0.1:6544/postgres?pgbouncer=true" \
   -c "SELECT 1 AS pooler_ok;"
 ```
 
@@ -271,12 +274,14 @@ const supabase = createClient(
 
 ### Prisma (External — from outside Dokploy)
 
+The database ports are not reachable from the network by default. `DB_HOST` below is `localhost` through an SSH tunnel, or this server's private network address when you set `DB_BIND_ADDRESS` to it. See [Database ports](README.md#database-ports) before opening them any further.
+
 ```env
 # Transaction mode pooler (runtime queries)
-DATABASE_URL="postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@YOUR_SERVER_IP:6544/postgres?pgbouncer=true"
+DATABASE_URL="postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@DB_HOST:6544/postgres?pgbouncer=true"
 
 # Direct DB (migrations only)
-DIRECT_URL="postgresql://postgres:YOUR_PASSWORD@YOUR_SERVER_IP:5435/postgres"
+DIRECT_URL="postgresql://postgres:YOUR_PASSWORD@DB_HOST:5435/postgres?sslmode=require"
 ```
 
 ### Prisma (Internal — from another Dokploy service)
@@ -309,6 +314,26 @@ All available through your domain:
 
 ## Production Hardening
 
+The compose already limits sign-in and code attempts at Kong, sandboxes active content served from Storage and refuses to deploy with blank secrets. Read [Security hardening](README.md#security-hardening) in the README for what that does and for the parts that are yours: redirect URLs, bucket rules, function grants, Studio access.
+
+### Tell Kong about your app servers
+
+If your application calls Auth from its own servers (SSR, server actions, workers), set their public addresses and have them pass the end user's address:
+
+```env
+# IPv4 addresses and IPv6 /64 prefixes, comma separated
+SB_OWN_EGRESS_IPS=203.0.113.7,2a01:4f8:c014:160e::/64
+```
+
+Details: [Calls from your own servers](README.md#calls-from-your-own-servers-x-forwarded-client-ip).
+
+### Use longer email codes when your app allows it
+
+```env
+MAILER_OTP_LENGTH=8     # 6 to 10; your code-entry screens must accept the length
+MAILER_OTP_EXP=3600     # seconds a code or link stays valid
+```
+
 ### Configure SMTP (required for email auth)
 
 Replace the placeholder SMTP values in your env:
@@ -327,6 +352,8 @@ SMTP_SENDER_NAME=YourApp
 ```env
 DISABLE_SIGNUP=true              # Block new registrations
 ENABLE_EMAIL_AUTOCONFIRM=false   # Require email verification
+ENABLE_PHONE_SIGNUP=false        # Turn on only with an SMS provider configured
+ENABLE_PHONE_AUTOCONFIRM=false
 ```
 
 ### Kernel tuning (optimized variant, dedicated servers)
@@ -345,7 +372,7 @@ For production on dedicated servers, run [`../SERVER-SETUP.md`](../SERVER-SETUP.
 | Auth emails not sending | Configure real SMTP credentials (defaults use a fake mail server) |
 | "too many connections" | Check connection usage with `SELECT usename, count(*) FROM pg_stat_activity GROUP BY usename;` |
 | PostgREST fails on startup | Ensure all schemas in `PGRST_DB_SCHEMAS` exist (`public,graphql_public`) |
-| GraphQL says `pg_graphql extension is not enabled` | Run `create extension pg_graphql;` (not installed by default on fresh PG 17.6.1.136 databases) |
+| GraphQL says `pg_graphql extension is not enabled` | Run `create extension pg_graphql;` (not installed by default on fresh databases since PG image 17.6.1.136) |
 | Upgrading an existing deployment | Follow [`UPGRADE-GUIDE.md`](UPGRADE-GUIDE.md) (backup, env changes, JWT secret cleanup, verification, rollback) |
 | Kong startup error | Usually a config quoting issue — check kong logs for YAML parse errors |
 

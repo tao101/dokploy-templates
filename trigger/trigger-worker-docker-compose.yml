@@ -12,7 +12,7 @@ name: trigger-worker
 
 services:
   supervisor:
-    image: "ghcr.io/triggerdotdev/supervisor:v4.5.8"
+    image: "ghcr.io/triggerdotdev/supervisor:v4.8.10"
     container_name: ${CONTAINER_PREFIX}-supervisor
     restart: unless-stopped
     depends_on:
@@ -26,18 +26,20 @@ services:
         aliases:
           - supervisor
     ports:
-      - "8020:8020"
+      # Task containers reach the supervisor over dokploy-network (alias supervisor); nothing
+      # outside this server needs the port.
+      - "${SUPERVISOR_BIND_ADDRESS:-127.0.0.1}:8020:8020"
     environment:
       # Connect to remote webapp (REQUIRED - set in env)
-      TRIGGER_API_URL: '${TRIGGER_API_URL}'
+      TRIGGER_API_URL: '${TRIGGER_API_URL:?required}'
       # OTEL endpoint for sending task run logs to the dashboard
       OTEL_EXPORTER_OTLP_ENDPOINT: '${TRIGGER_API_URL}/otel'
 
       # Worker authentication (REQUIRED - get from webapp after first deploy)
-      TRIGGER_WORKER_TOKEN: '${TRIGGER_WORKER_TOKEN}'
+      TRIGGER_WORKER_TOKEN: '${TRIGGER_WORKER_TOKEN:?required}'
 
       # Must match webapp's MANAGED_WORKER_SECRET
-      MANAGED_WORKER_SECRET: '${MANAGED_WORKER_SECRET}'
+      MANAGED_WORKER_SECRET: '${MANAGED_WORKER_SECRET:?required}'
 
       # Workload API settings
       TRIGGER_WORKLOAD_API_DOMAIN: supervisor
@@ -53,7 +55,7 @@ services:
       # Registry settings (must match webapp)
       DOCKER_REGISTRY_URL: '${DOCKER_REGISTRY_URL}'
       DOCKER_REGISTRY_USERNAME: '${REGISTRY_USERNAME:-trigger}'
-      DOCKER_REGISTRY_PASSWORD: '${REGISTRY_PASSWORD}'
+      DOCKER_REGISTRY_PASSWORD: '${REGISTRY_PASSWORD:?required}'
 
       # Scaling settings
       TRIGGER_DEQUEUE_MAX_CONSUMER_COUNT: '${DEQUEUE_CONSUMER_COUNT:-10}'
@@ -92,7 +94,7 @@ services:
         max-file: "5"
 
   docker-proxy:
-    image: 'tecnativa/docker-socket-proxy:latest'
+    image: 'tecnativa/docker-socket-proxy:v0.5.0'
     container_name: ${CONTAINER_PREFIX}-docker-proxy
     restart: unless-stopped
     volumes:

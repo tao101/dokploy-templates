@@ -11,6 +11,8 @@ Standalone Docker Compose templates for deploying Supabase on [Dokploy](https://
 | `optimized-supabase-docker-compose.yml` | Production-optimized for Hetzner CCX33 (8 vCPU, 32GB RAM, NVMe SSD). Adds PostgreSQL tuning, `shm_size`, Docker log rotation, explicit service pool sizes. |
 | `optimized-supabase.env` | Environment variables for the optimized deployment. Includes PG tuning params, Supavisor pool sizing for 2000 connections, Realtime scaling, and service connection budgets. |
 | `kernel-tuning-notes.md` | Optional host-level kernel tuning (sysctl, hugepages, swap). Includes a full post-deployment verification checklist. |
+| `TEMPLATE-NOTES.md` | What each part of the compose and env files does. The files themselves carry almost no comments, see [Deploy size limit](#deploy-size-limit-spawn-e2big). |
+| `utils/minify-compose.py` | Checks a compose + env pair against Dokploy's deploy size limit and strips comments from a customised compose. |
 | `UPGRADE-GUIDE.md` | Step-by-step in-place upgrade of an existing deployment, including the JWT-secret-in-database fix, backups, verification and rollback. |
 
 **Which variant to use:**
@@ -83,7 +85,7 @@ Update these environment variables in Dokploy, then redeploy:
 SUPABASE_HOST=supabase.yourdomain.com
 API_EXTERNAL_URL=https://supabase.yourdomain.com/auth/v1
 SUPABASE_PUBLIC_URL=https://supabase.yourdomain.com
-ADDITIONAL_REDIRECT_URLS=https://supabase.yourdomain.com/*,https://yourapp.com/*
+ADDITIONAL_REDIRECT_URLS=https://yourapp.com/auth/callback
 ```
 
 Once DNS propagates and the certificate is ready, access Studio at `https://supabase.yourdomain.com` (login with `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`).
@@ -92,7 +94,7 @@ All Supabase APIs are also available through this domain (e.g., `https://supabas
 
 ## Security: Env Vars You Must Change
 
-The `.env` files ship with placeholder secrets. **You must replace all of these before going to production.** Leaving defaults exposes your database and API to anyone.
+The `.env` files ship with blank secrets. **Fill in every one before deploying**: the deploy fails while one of them is blank.
 
 | Variable | What to do |
 |----------|------------|
@@ -100,7 +102,7 @@ The `.env` files ship with placeholder secrets. **You must replace all of these 
 | `JWT_SECRET` | Generate a strong random secret (32+ chars). Used to sign and verify all JWTs. |
 | `ANON_KEY` | Generate a new JWT with `role: anon`, signed with your new `JWT_SECRET`. See [Supabase JWT generator](https://supabase.com/docs/guides/self-hosting/docker#generate-api-keys). |
 | `SERVICE_ROLE_KEY` | Generate a new JWT with `role: service_role`, signed with your new `JWT_SECRET`. **This key bypasses RLS** -- never expose it client-side. |
-| `DASHBOARD_USERNAME` | Change from `supabase` to your own username. |
+| `DASHBOARD_USERNAME` | Your own user name, not `admin` or `supabase`. |
 | `DASHBOARD_PASSWORD` | Generate a strong random password. This protects access to Supabase Studio. |
 | `SECRET_KEY_BASE` | Generate a random 64-char hex string. Used by Supavisor for encryption. |
 | `VAULT_ENC_KEY` | Generate a random 32-char string. Used for Vault encryption. |
@@ -108,18 +110,20 @@ The `.env` files ship with placeholder secrets. **You must replace all of these 
 | `S3_PROTOCOL_ACCESS_KEY_ID` / `S3_PROTOCOL_ACCESS_KEY_SECRET` | Generate random hex strings (`openssl rand -hex 16` / `-hex 32`). Credentials for the S3-compatible endpoint at `/storage/v1/s3`. |
 | `LOGFLARE_PUBLIC_ACCESS_TOKEN` | Generate a random string. Used by Vector to ship logs into Logflare. |
 | `LOGFLARE_PRIVATE_ACCESS_TOKEN` | Generate a random string. Used by Studio for the Logs UI. |
-| `POOLER_TENANT_ID` | Change from `your-tenant-id` to a unique identifier (e.g., `myproject-prod`). |
+| `POOLER_TENANT_ID` | A unique identifier (e.g., `myproject-prod`). |
 | `REALTIME_DB_ENC_KEY` | Generate a random **16-char** hex string. Must be exactly 16 bytes (AES-128). Used by Realtime for encryption. |
 
 **Also update for production:**
 
 | Variable | What to do |
 |----------|------------|
-| `SITE_URL` | Set to your application URL (e.g., `https://myapp.com`). Used for auth redirects. |
-| `ADDITIONAL_REDIRECT_URLS` | Comma-separated list of allowed redirect URLs for auth. |
-| `SMTP_*` | Configure real SMTP credentials. The defaults use a fake mail server that doesn't send real emails. |
+| `SITE_URL` | Your application URL (e.g., `https://myapp.com`), never the Supabase host. Used for auth redirects. |
+| `ADDITIONAL_REDIRECT_URLS` | Comma-separated exact redirect URLs of your app. No Supabase host, no `localhost`, no wildcard hosts. See [Security hardening](#security-hardening). |
+| `SMTP_*` | Your SMTP provider's credentials. Auth mail is not sent until they are set. |
 | `ENABLE_EMAIL_AUTOCONFIRM` | Set to `false` for production (requires email verification). |
 | `DISABLE_SIGNUP` | Set to `true` if you want to restrict new user registration. |
+| `SB_OWN_EGRESS_IPS` | Public egress addresses of your app servers that call Auth. See [Security hardening](#calls-from-your-own-servers-x-forwarded-client-ip). |
+| `MAILER_OTP_LENGTH` | 6 by default. Raise to 8 to 10 once your sign-in screens accept longer codes. |
 
 You can generate random secrets with:
 
@@ -156,6 +160,103 @@ move the secret into [Supabase Vault](https://supabase.com/docs/guides/database/
 `vault.decrypted_secrets` inside a `security definer` function that only
 privileged roles can execute).
 
+## Security hardening
+
+The compose ships with protections that upstream self-hosted Supabase leaves to you. This section says what they do, what they cost, and what stays your job.
+
+### What Kong enforces
+
+One global Kong plugin (`pre-function` in `kong_config`) runs on every request.
+
+**Client address.** Kong works out who is calling and passes it to Auth in `X-Sb-Client-Ip`; a header of that name sent by a client is removed first. `GOTRUE_RATE_LIMIT_HEADER` points GoTrue at it, which is what switches GoTrue's own per-address limits on (without a header GoTrue v2.199 limits nothing by address).
+
+- Traefik overwrites `X-Real-IP` with the peer it saw; Kong trusts that header only from private ranges.
+- `CF-Connecting-IP` is believed only when the peer is in `KONG_TRUSTED_IPS`, which holds the private ranges and Cloudflare's published ranges. A request sent straight to your server cannot pick its own address this way.
+- IPv6 callers are counted per `/64`, since one subscriber owns a whole `/64`.
+
+**Attempt limits on Auth.** Counted in Kong's memory; over the limit the answer is `429` with `error_code: over_request_rate_limit`.
+
+| Variable | Default | Applies to |
+|----------|---------|------------|
+| `SB_RL_VERIFY_PER_IP_10M` | 30 | `/auth/v1/verify` calls per address in 10 minutes (CORS preflights are not counted) |
+| `SB_RL_VERIFY_PER_ACCOUNT_10M` | 10 | Code verifications per email or phone in 10 minutes |
+| `SB_RL_VERIFY_FAILED_GLOBAL_1H` | 300 | Failed token-hash verifications in one hour, whole instance |
+| `SB_RL_SIGNIN_PER_IP_1M` | 150 | `/auth/v1/token` calls per address in one minute (token refresh is not counted) |
+| `SB_RL_PASSWORD_PER_ACCOUNT_10M` | 100 | Password sign-ins per email or phone in 10 minutes |
+| `SB_RL_OTP_PER_ACCOUNT_1H` | 10 | `/otp`, `/recover`, `/resend`, `/magiclink` per email or phone in one hour |
+
+Accounts are compared without case, spaces or `+`. On these endpoints a JSON body that cannot be decoded, that repeats a field in different letter case, or whose email or phone is present but not a string (`null` included) is refused with `400`: it would otherwise slip past the per-account counters. A `/token` request whose query string has more than 100 arguments or repeats `grant_type` is refused with `400` too. Kong reads Auth bodies up to 1 MB (`KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE`); a larger one is refused with `413` and `error_code: request_too_large`.
+
+**Storage responses.** Every `/storage/v1` response gets `X-Content-Type-Options: nosniff`. Unless the content type is passive (`image/*`, `video/*`, `audio/*`, `font/*`, `application/pdf`, `application/json`, never a type ending in `+xml` such as `image/svg+xml`), it also gets `Content-Security-Policy: sandbox; script-src 'none'; object-src 'none'; base-uri 'none'`. An uploaded HTML or SVG file opened from your API host can then no longer run script in that origin. SVGs in `<img>` tags still render. Hosting a website out of a storage bucket stops working; serve sites from somewhere else.
+
+### Trade-offs
+
+- **An account can be locked out of code verification for 10 minutes.** Anyone who knows a user's email can use up that user's 10 attempts. That is the price of a 6-digit code not being guessable: at 10 tries per 10 minutes an attacker gets 60 guesses out of 1,000,000 during the hour a code lives.
+- **The global cap can block email links for everyone.** A token hash is derived from the email and the code, so someone who knows an email can compute all possible hashes and try them on `/verify?token_hash=...`, a request that names no account. The only place left to stop this is a cap on failed token-hash verifications for the whole instance. Once it is reached, token-hash verification is refused for everyone until the hour ends, legitimate email links included. The per-address limit means an attacker needs several addresses to get there.
+- **Longer codes are the real fix.** `MAILER_OTP_LENGTH` accepts 6 to 10. At 8 to 10 digits guessing stops being practical and the caps become a backstop. Raise it as soon as your sign-in screens accept longer codes, then raise `SB_RL_VERIFY_FAILED_GLOBAL_1H`. `MAILER_OTP_EXP` (default 3600 seconds) is how long a code or link is valid; do not lengthen it while codes are 6 digits.
+- **Counters are in memory.** They reset when Kong restarts and windows are fixed (a burst across a window boundary can reach twice the limit).
+
+### Calls from your own servers: `x-forwarded-client-ip`
+
+When your app server (SSR, server actions, workers) calls Auth for a user, Kong sees the server's address, and all your users would share one per-address bucket. So:
+
+1. List the public egress addresses of your servers in `SB_OWN_EGRESS_IPS`: IPv4 addresses and IPv6 `/64` prefixes in any valid notation (`2001:db8::/64` works), comma separated with or without spaces, for example `203.0.113.7, 2a01:4f8:c014:160e::/64`. Callers on the Docker network count as your own servers without being listed.
+2. Requests from those addresses get **no per-address limit** unless they carry the end user's address in the `x-forwarded-client-ip` header. Send it on every Auth call made on behalf of a user:
+
+   ```ts
+   createClient(url, anonKey, { global: { headers: { 'x-forwarded-client-ip': clientIp } } })
+   ```
+
+3. Take `clientIp` from what your own proxy reports (`CF-Connecting-IP` behind Cloudflare, otherwise the address your reverse proxy sets), never from a value the browser controls.
+
+From any other caller the header is ignored, and it is never forwarded to Auth. Per-account limits apply to your servers like to everyone else.
+
+### Keeping the Cloudflare ranges current
+
+`KONG_TRUSTED_IPS` on the `kong` service is a fixed list: loopback, the private ranges, and the ranges from <https://www.cloudflare.com/ips/>. Cloudflare changes them rarely. When it does, update the list and redeploy. A missing range means callers arriving through it are all counted as one address (limits trip early); a wrong extra range would let that network choose its own address. Do not add anything else to this list, and if you do not use Cloudflare you can cut it down to the private ranges.
+
+### Editing `kong_config`
+
+Compose does not recreate the Kong container when only the embedded config text changes, so an edit can be deployed and silently not applied. Change `SB_KONG_CONFIG_REV` on the `kong` service (any new value) whenever you touch `kong_config` or `kong_entrypoint`.
+
+### Auth settings
+
+| Setting | Default here | Why |
+|---------|--------------|-----|
+| `SITE_URL`, `ADDITIONAL_REDIRECT_URLS` | your app, exact URLs | Auth redirects users, with their tokens, to any URL on this list. Never list the Supabase host itself, `localhost`, or a wildcard host in production: a page an attacker can put on a listed origin (a file in a public bucket, a local port) receives the session. |
+| `ENABLE_PHONE_SIGNUP`, `ENABLE_PHONE_AUTOCONFIRM` | `false` | Phone sign-up without an SMS provider, with autoconfirm, creates confirmed accounts for anyone. Turn on only with a provider configured. |
+| `FUNCTIONS_VERIFY_JWT` | `true` | With `false` every edge function is public. A function that must be called without a JWT (a webhook) needs its own check of a shared secret or signature. |
+| `ENABLE_EMAIL_AUTOCONFIRM` | `false` | Keep it off: with it on, anyone can register an address they do not own. |
+| Secrets | required | The deploy fails when a secret in the env file is blank, instead of starting with an empty password. |
+
+### Storage buckets
+
+- Give every bucket `allowed_mime_types` and a `file_size_limit`. Do not allow `image/svg+xml`, `text/html`, `application/xhtml+xml` or XML types in a public bucket.
+- A public bucket needs no `SELECT` policy on `storage.objects` to serve files by URL. A `SELECT` policy for `anon` on a public bucket lets anyone list every file in it.
+
+### Database grants
+
+Supabase's default privileges give `anon` and `authenticated` `EXECUTE` on every new function in `public`, so a function is callable through `/rest/v1/rpc/` the moment it is created. For each function that is not meant to be called by clients, revoke by name:
+
+```sql
+revoke execute on function public.my_function(uuid) from public, anon, authenticated;
+grant execute on function public.my_function(uuid) to service_role;
+```
+
+List what `anon` can call today:
+
+```sql
+select p.oid::regprocedure
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'execute');
+```
+
+The same goes for tables: row level security on every table in an exposed schema, and no grants to `anon` beyond what the app needs.
+
+### Studio
+
+Studio can do anything to the project. It is served through Kong's catch-all route behind basic-auth (`DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`): use a long random password and a user name that is not `admin` or `supabase`. If you do not need Studio from the internet, remove the `dashboard` service from `kong_config` (and change `SB_KONG_CONFIG_REV`); reach it through an SSH tunnel to the Studio container instead.
+
 ## Configuration Reference
 
 ### Secrets (must change before production)
@@ -179,7 +280,7 @@ privileged roles can execute).
 | `API_EXTERNAL_URL` | `https://supabase.example.com/auth/v1` | Public URL of the Auth service, including `/auth/v1`. Used as the JWT `iss` claim and for OAuth callback URLs. |
 | `SUPABASE_PUBLIC_URL` | `https://supabase.example.com` | Public API / Studio URL |
 | `SITE_URL` | `https://myapp.com` | Your application URL (for auth redirects) |
-| `ADDITIONAL_REDIRECT_URLS` | `https://myapp.com/*` | Comma-separated allowed redirect URLs |
+| `ADDITIONAL_REDIRECT_URLS` | `https://myapp.com/auth/callback` | Comma-separated allowed redirect URLs of your app (exact URLs) |
 
 ### SMTP (required for email auth)
 
@@ -196,11 +297,13 @@ privileged roles can execute).
 
 | Variable | Standard | Optimized | Description |
 |----------|----------|-----------|-------------|
-| `POOLER_DEFAULT_POOL_SIZE` | `20` | `60` | Backend PG connections per tenant |
-| `POOLER_MAX_CLIENT_CONN` | `100` | `800` | Max client connections |
-| `POOLER_TENANT_ID` | `your-tenant-id` | `baseloop-prod` | Unique tenant identifier |
-| `POOLER_PROXY_PORT_TRANSACTION` | `6544` | `6544` | Transaction mode port |
-| `POSTGRES_DIRECT_PORT` | `5435` | `5435` | Direct DB access (migrations) |
+| `POOLER_DEFAULT_POOL_SIZE` | `20` | `300` | Backend PG connections per tenant |
+| `POOLER_MAX_CLIENT_CONN` | `100` | `2000` | Max client connections |
+| `POOLER_TENANT_ID` | `my-supabase` | `my-supabase` | Unique tenant identifier |
+| `POOLER_SESSION_PORT` | `5434` | `5433` | Session mode host port |
+| `POOLER_PROXY_PORT_TRANSACTION` | `6546` | `6544` | Transaction mode host port |
+| `POSTGRES_DIRECT_PORT` | `48215` | `5435` | Direct DB host port (migrations) |
+| `DB_BIND_ADDRESS` | `127.0.0.1` | `127.0.0.1` | Address the three host ports are published on. See [Database ports](#database-ports). |
 
 ### Logging
 
@@ -220,19 +323,19 @@ Image versions track the upstream self-hosted release
 
 | Service | Image | Role |
 |---------|-------|------|
-| **db** | `supabase/postgres:17.6.1.136` | PostgreSQL 17 database |
-| **kong** | `kong/kong:3.9.3` | API gateway / reverse proxy |
-| **auth** | `supabase/gotrue:v2.196.0` | Authentication (GoTrue) |
-| **rest** | `postgrest/postgrest:v14.17` | RESTful API (PostgREST) |
-| **realtime** | `supabase/realtime:v2.134.10` | WebSocket subscriptions |
-| **storage** | `supabase/storage-api:v1.74.0` | File storage API |
-| **imgproxy** | `darthsim/imgproxy:v3.31.4` | Image transformation |
-| **meta** | `supabase/postgres-meta:v0.99.0` | Database metadata API |
-| **studio** | `supabase/studio:2026.09.07-sha-7996410` | Dashboard UI |
-| **analytics** | `supabase/logflare:1.50.10` | Log analytics |
-| **vector** | `timberio/vector:0.53.0-alpine` | Log collection |
-| **functions** | `supabase/edge-runtime:v1.76.2` | Deno Edge Functions |
-| **supavisor** | `supabase/supavisor:2.9.12` | Connection pooler |
+| **db** | `supabase/postgres:17.12.0.002` | PostgreSQL 17 database |
+| **kong** | `kong/kong:3.9.5` | API gateway / reverse proxy |
+| **auth** | `supabase/gotrue:v2.199.0` | Authentication (GoTrue) |
+| **rest** | `postgrest/postgrest:v14.18` | RESTful API (PostgREST) |
+| **realtime** | `supabase/realtime:v2.177.1` | WebSocket subscriptions |
+| **storage** | `supabase/storage-api:v1.98.7` | File storage API |
+| **imgproxy** | `ghcr.io/imgproxy/imgproxy:v4.0.25` | Image transformation |
+| **meta** | `supabase/postgres-meta:v0.100.1` | Database metadata API |
+| **studio** | `supabase/studio:2026.11.30-sha-2135b29` | Dashboard UI |
+| **analytics** | `supabase/logflare:1.56.0` | Log analytics |
+| **vector** | `timberio/vector:0.62.0-alpine` | Log collection |
+| **functions** | `supabase/edge-runtime:v1.79.2` | Deno Edge Functions |
+| **supavisor** | `supabase/supavisor:2.10.2` | Connection pooler |
 
 One-shot jobs that run on every deploy and exit: **db-init** (copies Postgres
 config + generates the self-signed TLS cert on first run), **db-jwt-reset**
@@ -246,10 +349,10 @@ Client App (Prisma, Supabase JS, etc.)
   │
   ├─ API requests ──→ Kong (:8000) ──→ auth / rest / storage / realtime / meta / functions
   │
-  ├─ Pooled DB ────→ Supavisor (:6544 transaction mode) ──→ PostgreSQL (:5432)
+  ├─ Pooled DB ────→ Supavisor (:6543 transaction mode) ──→ PostgreSQL (:5432)
   │                  (800 clients → 60 backend connections)
   │
-  └─ Direct DB ────→ PostgreSQL (:5435 mapped to :5432)
+  └─ Direct DB ────→ PostgreSQL (:5432, or the published port through a tunnel)
                      (for migrations only)
 ```
 
@@ -271,9 +374,25 @@ Client App (Prisma, Supabase JS, etc.)
 | `8000` | Kong (HTTP API) | HTTP |
 | `8443` | Kong (HTTPS API) | HTTPS |
 | `3000` | Studio (Dashboard) | HTTP |
-| `5432` | Supavisor (session mode) | PostgreSQL |
-| `6544` | Supavisor (transaction mode) | PostgreSQL |
-| `5435` | PostgreSQL (direct access) | PostgreSQL |
+| `POOLER_SESSION_PORT` | Supavisor (session mode) | PostgreSQL, published on `DB_BIND_ADDRESS` |
+| `POOLER_PROXY_PORT_TRANSACTION` | Supavisor (transaction mode) | PostgreSQL, published on `DB_BIND_ADDRESS` |
+| `POSTGRES_DIRECT_PORT` | PostgreSQL (direct access) | PostgreSQL, published on `DB_BIND_ADDRESS` |
+
+Kong and Studio are not published on the host; Traefik reaches Kong on the Docker network.
+
+### Database ports
+
+The three database ports are published on `DB_BIND_ADDRESS`, which defaults to `127.0.0.1`: reachable from the server itself, not from the network. A Postgres port open to the internet gets password-guessing traffic within minutes, and a host firewall does not help, because Docker publishes ports ahead of `ufw` rules.
+
+How to connect:
+
+| From | Use |
+|------|-----|
+| Another service on the same Dokploy server | The Docker network, no published port: `<prefix>-db:5432` (direct) and `<prefix>-pooler:6543` (transaction mode) or `:5432` (session mode). The service must be on `dokploy-network`. |
+| Your laptop (migrations, psql, a GUI) | An SSH tunnel: `ssh -N -L 5435:127.0.0.1:<POSTGRES_DIRECT_PORT> root@<server>`, then connect to `localhost:5435`. |
+| Another server | Set `DB_BIND_ADDRESS` to this server's private network address (Hetzner private network, WireGuard, Tailscale) and connect to that address. |
+
+Setting `DB_BIND_ADDRESS=0.0.0.0` publishes the ports on every interface. Do that only together with a firewall outside the server (for example a Hetzner Cloud Firewall) that allows the ports from named source addresses only, and connect with `sslmode=require`.
 
 ## Kernel Tuning (Optional)
 
@@ -302,16 +421,16 @@ Quick smoke test:
 # Check all containers are healthy
 docker compose ps
 
-# Verify PostgreSQL version
-psql "postgresql://postgres:YOUR_PASSWORD@SERVER_IP:5435/postgres" -c "SELECT version();"
+# On the server (the ports are bound to 127.0.0.1 by default): PostgreSQL version
+psql "postgresql://postgres:YOUR_PASSWORD@127.0.0.1:POSTGRES_DIRECT_PORT/postgres" -c "SELECT version();"
 
 # Test pooler
-psql "postgresql://postgres.YOUR_TENANT:YOUR_PASSWORD@SERVER_IP:6544/postgres?pgbouncer=true" -c "SELECT 1;"
+psql "postgresql://postgres.YOUR_TENANT:YOUR_PASSWORD@127.0.0.1:POOLER_PROXY_PORT_TRANSACTION/postgres?pgbouncer=true" -c "SELECT 1;"
 ```
 
 ## PostgreSQL 17 Upgrade Notes
 
-These templates use PostgreSQL 17 (`supabase/postgres:17.6.1.136`).
+These templates use PostgreSQL 17 (`supabase/postgres:17.12.0.002`). Moving between 17.x image versions (for example 17.6.1.136 to 17.12.0.002) is a minor upgrade: the data directory is reused as it is.
 
 ### New deployments
 
@@ -344,13 +463,13 @@ Requires both PG15 and PG17 binaries. See [Supabase upgrade docs](https://supaba
 - **Authentication**: Supabase prefers `scram-sha-256` over `md5`. Custom roles may need password reset.
 - **Logical replication**: Slots are NOT preserved during major version upgrades.
 - **Expression indexes**: May need explicit `search_path` on referenced functions.
-- **pg_graphql is not installed on fresh databases** (upstream change in `17.6.1.136`). `/graphql/v1` answers `pg_graphql extension is not enabled` until you run `create extension pg_graphql;`. Databases that already have it keep it.
+- **pg_graphql is not installed on fresh databases** (upstream change since `17.6.1.136`). `/graphql/v1` answers `pg_graphql extension is not enabled` until you run `create extension pg_graphql;`. Databases that already have it keep it.
 
 ## Upgrading an existing deployment
 
 Deployments created from an older version of these templates can be upgraded in
 place: paste the new compose file, update the env vars listed below, and
-redeploy. The Postgres image only moves within the 17.6.x line, so the data
+redeploy. The Postgres image stays on major version 17, so the data
 directory is reused as-is. **[`UPGRADE-GUIDE.md`](UPGRADE-GUIDE.md) walks through
 this step by step**, with backups, verification, optional JWT secret rotation and
 rollback; the table below is the summary.
@@ -365,6 +484,9 @@ rollback; the table below is the summary.
 | `LOGFLARE_LOGGER_BACKEND_API_KEY` removed | Only `LOGFLARE_PUBLIC_ACCESS_TOKEN` and `LOGFLARE_PRIVATE_ACCESS_TOKEN` are used now. |
 | New required `S3_PROTOCOL_ACCESS_KEY_ID` / `S3_PROTOCOL_ACCESS_KEY_SECRET` | Generate them; they protect the S3-compatible endpoint at `/storage/v1/s3`. |
 | Kong: `/rest/v1/` OpenAPI root is service-role only, Realtime `/api/tenants` and `/api/openapi` are blocked | Upstream security hardening. Normal `/rest/v1/<table>` and Realtime websocket access are unaffected. |
+| Realtime v2.177 | Nothing: the compose now starts Realtime through its own entrypoint with a random Erlang cookie per start, and replaces `DNS_NODES` with `GEN_RPC_SOCKET_IP` / `CLUSTER_STRATEGIES` (single node). Realtime runs its tenant migrations on first start. |
+| imgproxy v4 (`ghcr.io/imgproxy/imgproxy`, was `darthsim/imgproxy` v3) | Nothing for the default setup. The compose sets `IMGPROXY_MAX_SRC_FILE_SIZE` (50 MB) and `IMGPROXY_MAX_ANIMATION_FRAMES` (150). If you added your own `IMGPROXY_*` variables, check them against the imgproxy v4 documentation. |
+| Vector 0.62 | Nothing: the compose sets `VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true`, which newer Vector needs to keep reading `${LOGFLARE_PUBLIC_ACCESS_TOKEN}` in the embedded config. |
 | Edge functions main worker | `functions-init` only seeds files that do not exist. To pick up the new upstream worker (hybrid HS256/ES256 verification, `deno.jsonc` import map), delete `files/volumes/functions/main/index.ts` before redeploying. |
 
 Reassign Studio-created objects in `public` to `postgres` (adapted from upstream
@@ -393,6 +515,22 @@ END $$;
 
 Custom schemas need the same treatment by hand. Verify with `select current_user;`
 in the Studio SQL editor, which should return `postgres`.
+
+## Deploy size limit (`spawn E2BIG`)
+
+Dokploy sends the compose file and the env file to the server in one command, base64-encoded. On the server that runs the Dokploy panel itself, that command is a single process argument and Linux caps it at 131072 bytes. Past that, the deployment fails with `spawn E2BIG` in the Dokploy log before any container is touched. Remote servers are not affected.
+
+This compose embeds all of its config files, so it is close to the limit by nature. That is why the compose and env files have almost no comments (they are in [`TEMPLATE-NOTES.md`](TEMPLATE-NOTES.md)). Keep `base64(compose) + base64(env)` under 118000 bytes:
+
+```bash
+# report the size of a compose + env pair
+python3 utils/minify-compose.py supabase-docker-compose.yml --env supabase.env
+
+# strip comment-only lines from a compose you customised
+python3 utils/minify-compose.py my-compose.yml --env my.env -o my-compose.min.yml
+```
+
+The script only removes comment lines (YAML, and the comments inside the embedded kong.yml, shell, SQL, Lua and TypeScript). Long env values count too: keep notes out of the env editor.
 
 ## Troubleshooting
 
@@ -428,7 +566,7 @@ PostgREST v14 validates schemas on startup. If `PGRST_DB_SCHEMAS` references a s
 
 ### GraphQL returns "pg_graphql extension is not enabled"
 
-Fresh Postgres `17.6.1.136` databases no longer install `pg_graphql` by default. Run `create extension pg_graphql;` as `supabase_admin` (or from the Studio SQL editor) and it works immediately.
+Fresh Postgres databases (image `17.6.1.136` and later) no longer install `pg_graphql` by default. Run `create extension pg_graphql;` as `supabase_admin` (or from the Studio SQL editor) and it works immediately.
 
 ### Realtime hitting connection limits
 

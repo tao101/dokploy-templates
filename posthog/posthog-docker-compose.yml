@@ -17,10 +17,11 @@
 #   - explicit memory limits on every service, and ClickHouse / Redpanda / Postgres / Celery /
 #     Nginx Unit / Node heaps sized for 16 GB instead of a 64 GB+ machine
 #
-# Domain setup (after first deploy):
-#   Dokploy UI -> compose service -> Domains -> Add Domain
+# Domain setup:
+#   Before the first deploy, set POSTHOG_DOMAIN in the env to your hostname (required).
+#   After the first deploy: Dokploy UI -> compose service -> Domains -> Add Domain
 #     Domain: posthog.yourdomain.com   Service: proxy   Container Port: 80   HTTPS: on
-#   Then set POSTHOG_DOMAIN in the env to the same host and redeploy.
+#   Then redeploy.
 
 name: posthog
 
@@ -33,7 +34,7 @@ x-logging: &default-logging
 # Everything the Django/Celery/Temporal containers need to reach the data layer.
 # Upstream loads these from the repo's .env.services; inlined here so the template stays standalone.
 x-posthog-services-env: &posthog-services-env
-  DATABASE_URL: "postgres://posthog:${POSTGRES_PASSWORD}@db:5432/posthog"
+  DATABASE_URL: "postgres://posthog:${POSTGRES_PASSWORD:?required}@db:5432/posthog"
   PGHOST: db
   PGUSER: posthog
   PGPASSWORD: "${POSTGRES_PASSWORD}"
@@ -53,7 +54,7 @@ x-posthog-services-env: &posthog-services-env
   KAFKA_HOSTS: "kafka:9092"
   OBJECT_STORAGE_ENDPOINT: "http://objectstorage:19000"
   OBJECT_STORAGE_ACCESS_KEY_ID: "${MINIO_ROOT_USER}"
-  OBJECT_STORAGE_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD}"
+  OBJECT_STORAGE_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD:?required}"
   OBJECT_STORAGE_FORCE_PATH_STYLE: "true"
   # Traefik terminates TLS and Caddy forwards plain HTTP, so Django must trust the
   # proxy headers and must not bounce requests to https:// (that would loop).
@@ -63,9 +64,9 @@ x-posthog-services-env: &posthog-services-env
 # Shared by web, worker and temporal-django-worker (upstream's `worker` anchor).
 x-posthog-app-env: &posthog-app-env
   <<: *posthog-services-env
-  SITE_URL: "https://${POSTHOG_DOMAIN}"
-  SECRET_KEY: "${POSTHOG_SECRET}"
-  ENCRYPTION_SALT_KEYS: "${ENCRYPTION_SALT_KEYS}"
+  SITE_URL: "https://${POSTHOG_DOMAIN:?required}"
+  SECRET_KEY: "${POSTHOG_SECRET:?required}"
+  ENCRYPTION_SALT_KEYS: "${ENCRYPTION_SALT_KEYS:?required}"
   INTERNAL_API_SECRET: "${POSTHOG_SECRET}"
   DEPLOYMENT: hobby
   OTEL_SDK_DISABLED: "true"
@@ -90,7 +91,7 @@ x-posthog-app-env: &posthog-app-env
   CLICKHOUSE_LOGS_CLUSTER_HOST: clickhouse
   CLICKHOUSE_LOGS_CLUSTER_SECURE: "false"
   BROWSERLESS_CDP_URL: "ws://browserless:3000"
-  BROWSERLESS_TOKEN: "${BROWSERLESS_SECRET}"
+  BROWSERLESS_TOKEN: "${BROWSERLESS_SECRET:?required}"
   HEATMAP_BROWSERLESS_URL: "http://browserless:3000"
   HEATMAP_BROWSERLESS_TOKEN: "${BROWSERLESS_SECRET}"
   # Anonymous usage telemetry back to PostHog Cloud. Set OPT_OUT_CAPTURE=1 to disable.
@@ -1340,7 +1341,7 @@ services:
   # Traefik terminates TLS and forwards plain HTTP here.
   # ---------------------------------------------------------------------------
   proxy:
-    image: caddy:2.10-alpine
+    image: caddy:2.11.9-alpine
     container_name: ${CONTAINER_PREFIX}-proxy
     restart: unless-stopped
     expose:
@@ -1899,6 +1900,9 @@ services:
     image: posthog/posthog:${POSTHOG_APP_TAG}
     container_name: ${CONTAINER_PREFIX}-worker
     restart: unless-stopped
+    networks:
+      - default
+      - browserless
     command: ["./bin/docker-worker-celery", "--with-scheduler"]
     depends_on:
       web:
@@ -1933,6 +1937,9 @@ services:
     image: posthog/posthog:${POSTHOG_APP_TAG}
     container_name: ${CONTAINER_PREFIX}-temporal-django-worker
     restart: unless-stopped
+    networks:
+      - default
+      - browserless
     command: ["./bin/temporal-django-worker"]
     depends_on:
       web:
@@ -2498,6 +2505,11 @@ services:
     image: ghcr.io/browserless/chromium:v2.51.2
     container_name: ${CONTAINER_PREFIX}-browserless
     restart: unless-stopped
+    # Browserless loads pages from outside this install (heatmap screenshot URLs).
+    # It gets its own network so those pages cannot reach the databases and the
+    # other internal services; only the services that call it join that network.
+    networks:
+      - browserless
     environment:
       TOKEN: "${BROWSERLESS_SECRET}"
       CONCURRENT: "${BROWSERLESS_CONCURRENT:-2}"
@@ -2525,5 +2537,6 @@ volumes:
   caddy-config:
 
 networks:
+  browserless:
   dokploy-network:
     external: true

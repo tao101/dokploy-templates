@@ -6,20 +6,21 @@
 # Services: postgres, redis, electric, clickhouse, minio, minio-init
 # Deploy this FIRST, before the webapp compose.
 #
-# All services expose ports on the host. The webapp connects via DB_HOST:port.
-# Firewall rules on this server MUST restrict access to the webapp server IP only.
-# See server-setup-dbs.md for firewall configuration.
+# The datastore ports are published on DBS_BIND_ADDRESS only (required): the private
+# network address of this server that the webapp server reaches. Docker publishes
+# ports ahead of ufw, so a host firewall does not protect a port bound to a public
+# address. See server-setup-dbs.md.
 
 name: trigger-dbs
 
 services:
   postgres:
-    image: postgres:16
+    image: "postgres:16.16"
     container_name: ${CONTAINER_PREFIX}-postgres
     restart: unless-stopped
     shm_size: ${PG_SHM_SIZE:-8g}
     ports:
-      - "5432:5432"
+      - "${DBS_BIND_ADDRESS:?required}:5432:5432"
     command:
       - -c
       - wal_level=logical
@@ -74,7 +75,7 @@ services:
       - statement_timeout=${PG_STATEMENT_TIMEOUT:-30000}
     environment:
       POSTGRES_USER: "postgres"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?required}"
       POSTGRES_DB: "${POSTGRES_DB:-trigger}"
     volumes:
       - "postgres-data:/var/lib/postgresql/data"
@@ -91,15 +92,15 @@ services:
         max-file: "5"
 
   redis:
-    image: "redis:7"
+    image: "redis:7.4.12"
     container_name: ${CONTAINER_PREFIX}-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "${DBS_BIND_ADDRESS:?required}:6379:6379"
     # Optimized for 8 vCPU / 16GB RAM - tuned for shared server
     command: >-
       redis-server
-      --requirepass ${REDIS_PASSWORD}
+      --requirepass ${REDIS_PASSWORD:?required}
       --maxmemory ${REDIS_MAXMEMORY:-12gb}
       --maxmemory-policy noeviction
       --appendonly yes
@@ -124,21 +125,19 @@ services:
         max-file: "5"
 
   electric:
-    # Overridable because electricsql/electric vanished from Docker Hub on 2026-09-28
-    # (electric-sql/electric#4822). The env template sets ELECTRIC_IMAGE to Electric's interim
-    # repository; a deployment that leaves it unset keeps running the image it already has.
-    image: "${ELECTRIC_IMAGE:-electricsql/electric:1.4.4}"
+    # ELECTRIC_IMAGE lets you pin another build without editing the compose.
+    image: "${ELECTRIC_IMAGE:-electricsql/electric:1.8.1}"
     container_name: ${CONTAINER_PREFIX}-electric
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "3000:3000"
+      - "${DBS_BIND_ADDRESS:?required}:3000:3000"
     environment:
       # Uses intra-compose hostname (postgres) for internal communication
       DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trigger}?schema=public&sslmode=disable"
-      ELECTRIC_SECRET: "${ELECTRIC_SECRET}"
+      ELECTRIC_SECRET: "${ELECTRIC_SECRET:?required}"
       ELECTRIC_USAGE_REPORTING: "false"
       # Pool size budgeted for 8 vCPU / 16GB RAM (PG max_connections=550)
       ELECTRIC_DB_POOL_SIZE: 200
@@ -156,18 +155,18 @@ services:
         max-file: "5"
 
   clickhouse:
-    image: "clickhouse/clickhouse-server:25.8"
+    image: "clickhouse/clickhouse-server:26.3.77.6"
     container_name: ${CONTAINER_PREFIX}-clickhouse
     restart: unless-stopped
     ports:
-      - "8123:8123"
+      - "${DBS_BIND_ADDRESS:?required}:8123:8123"
     ulimits:
       nofile:
         soft: 262144
         hard: 262144
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:-default}
-      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD}"
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?required}"
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     # Inline config creation - Optimized for 8 vCPU / 16GB RAM
     command:
@@ -211,6 +210,10 @@ services:
             <metric_log>
                 <flush_interval_milliseconds>60000</flush_interval_milliseconds>
             </metric_log>
+            <trace_log remove="1"/>
+            <opentelemetry_span_log remove="1"/>
+            <processors_profile_log remove="1"/>
+            <query_views_log remove="1"/>
             <query_log>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_log>
@@ -228,6 +231,10 @@ services:
                     <output_format_parallel_formatting>1</output_format_parallel_formatting>
                     <!-- FINAL query optimizations (7-30x faster for ReplacingMergeTree) -->
                     <do_not_merge_across_partitions_select_final>1</do_not_merge_across_partitions_select_final>
+                    <memory_profiler_step>0</memory_profiler_step>
+                    <memory_profiler_sample_probability>0</memory_profiler_sample_probability>
+                    <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+                    <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
                     <max_final_threads>8</max_final_threads>
                     <optimize_move_to_prewhere_if_final>1</optimize_move_to_prewhere_if_final>
                 </default>
@@ -254,20 +261,20 @@ services:
         max-size: "50m"
         max-file: "5"
 
-  # MinIO pulled its images from Docker Hub and Quay in September 2026. pgsty/minio is the
-  # maintained community fork: same env vars, same on-disk format, so the existing
-  # minio-data volume is read as-is.
+  # pgsty/silo is the maintained community fork of MinIO (formerly pgsty/minio): same env vars
+  # and on-disk format, so an existing minio-data volume is read as-is. It ships mc.
   minio:
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     container_name: ${CONTAINER_PREFIX}-minio
     restart: unless-stopped
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${DBS_BIND_ADDRESS:?required}:9000:9000"
+      # MinIO console: this server only, reach it through an SSH tunnel.
+      - "127.0.0.1:9001:9001"
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD}"
+      MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD:?required}"
       MINIO_BROWSER: "on"
     volumes:
       - "minio-data:/data"
@@ -284,7 +291,7 @@ services:
         max-file: "5"
 
   minio-init:
-    image: pgsty/mc:RELEASE.2026-09-16T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     container_name: ${CONTAINER_PREFIX}-minio-init
     depends_on:
       minio:
@@ -296,11 +303,14 @@ services:
     command:
       - -c
       - |
+        set -e
         mc alias set myminio http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}
         mc mb --ignore-existing myminio/packets
+        mc mb --ignore-existing "myminio/$${ARTIFACTS_OBJECT_STORE_BUCKET}"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
       MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD}"
+      ARTIFACTS_OBJECT_STORE_BUCKET: "${ARTIFACTS_OBJECT_STORE_BUCKET:-artifacts}"
 
 volumes:
   postgres-data:

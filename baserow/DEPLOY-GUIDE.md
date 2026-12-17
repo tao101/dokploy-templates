@@ -60,7 +60,7 @@ openssl rand -hex 24
 1. Go to the **Environment** tab of your compose service
 2. Copy the **entire contents** of [`baserow.env`](baserow.env)
 3. Paste it into the environment variables section
-4. **Replace the placeholder values** with what you generated in Step 1 and your SMTP credentials
+4. **Fill in the blank secrets** with what you generated in Step 1, and your SMTP credentials
 
 ### Required changes (deploy will refuse to start without these)
 
@@ -81,7 +81,7 @@ openssl rand -hex 24
 | Variable | Default | What it controls |
 |----------|---------|------------------|
 | `CONTAINER_PREFIX` | `baserow` | Unique prefix so multiple stacks can coexist |
-| `BASEROW_VERSION` | `2.2.2` | Pin to a specific release — bump deliberately |
+| `BASEROW_VERSION` | `3.0.1` | Pin to a specific release — bump deliberately |
 | `BASEROW_ENABLE_SECURE_PROXY_SSL_HEADER` | `true` | Tells Django that Traefik already terminated TLS |
 | `LOG_MAX_SIZE` / `LOG_MAX_FILE` | `10m` / `3` | Docker log rotation per container |
 
@@ -261,6 +261,33 @@ Dokploy supports IP allowlists on a per-domain basis (Domains tab → Advanced).
 ### Pin the Baserow version
 
 Keep `BASEROW_VERSION` pinned. When upgrading, read the [Baserow changelog](https://gitlab.com/baserow/baserow/-/blob/master/changelog.md) first — major versions may require a Postgres or migration step.
+
+### Upgrading from 2.2.2 to 3.0.1
+
+The template now defaults to Baserow `3.0.1` and Caddy `2.11.7`; Postgres (`pgvector:pg15`) and
+Redis 6 stay as they are, which is what upstream's own compose runs.
+
+1. Take a Postgres backup (`pg_dump`) and note the current `SECRET_KEY`.
+2. Check that `BASEROW_JWT_SIGNING_KEY` and `BASEROW_PUBLIC_URL` are set in the environment tab:
+   the compose now requires both and refuses to deploy without them. If the JWT key was never
+   set, adding one signs everybody out once.
+3. Paste the new compose, set `BASEROW_VERSION=3.0.1` in the environment tab and redeploy. The
+   backend applies the database migrations on start (`MIGRATE_ON_STARTUP=true`); the first start
+   takes a few minutes longer.
+4. Baserow 3.0 encrypts stored MCP server credentials with `BASEROW_ENCRYPTION_KEY`, derived from
+   `SECRET_KEY` when unset. Set it (`openssl rand -base64 32`) if you want to rotate `SECRET_KEY`
+   independently later, and back it up next to the database: a restore without it loses those
+   credentials.
+5. API clients: read the "Breaking API changes" sections of the
+   [2.3](https://github.com/baserow/baserow/releases/tag/2.3.0),
+   [2.4](https://github.com/baserow/baserow/releases/tag/2.4.0) and
+   [3.0](https://github.com/baserow/baserow/releases/tag/3.0.0) releases. Refresh tokens rotate on
+   use by default now; set `BASEROW_ROTATE_REFRESH_TOKENS=false` only for clients that reuse one.
+6. `BASEROW_MAX_SNAPSHOTS_PER_WORKSPACE` replaces `BASEROW_MAX_SNAPSHOTS_PER_GROUP` (the old name
+   still works as a fallback).
+
+The optional inbound-email receiver that upstream added in 3.0 publishes port 25 and is not part
+of this template.
 
 ### Rotate secrets
 

@@ -124,7 +124,7 @@ Leave the tier block at the top of the env file as-is — it is already the CX43
 
 ## Step 3: Generate the secrets
 
-Five values in `posthog.env` ship as `you-need-to-generate-this-value`. Generate them all at once:
+Five values in `posthog.env` ship blank, and the deploy fails until each one is set. Generate them all at once:
 
 ```bash
 echo "POSTHOG_SECRET=$(openssl rand -hex 32)"
@@ -134,7 +134,7 @@ echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
 echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 16)"
 ```
 
-Paste each into the environment tab, replacing the placeholder.
+Paste each into the environment tab.
 
 | Variable | Length | What breaks if you rotate it later |
 |---|---|---|
@@ -425,7 +425,8 @@ docker image prune -af --filter "until=168h"
 
 ## What differs from upstream hobby
 
-Every deviation from PostHog's `docker-compose.hobby.yml`, and why:
+Every deviation from PostHog's `docker-compose.hobby.yml` as of 2026-10-04 (see "Status" in
+`README.md` for what upstream changed since), and why:
 
 | Change | Reason |
 |---|---|

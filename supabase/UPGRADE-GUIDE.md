@@ -1,20 +1,60 @@
 # Upgrading an Existing Supabase Deployment (and removing the JWT secret from the database)
 
-This guide is for deployments that were created from an **older version of these templates** and are running on Dokploy. It upgrades them in place to the current image set (upstream self-hosted v0.8.1, September 2026) and removes the JWT signing secret from Postgres, **without dumping/restoring the database and without losing users, storage objects, or sessions**.
+This guide is for deployments that were created from an **older version of these templates** and are running on Dokploy. It upgrades them in place to the current image set (upstream self-hosted v0.8.6, December 2026) and removes the JWT signing secret from Postgres, **without dumping/restoring the database and without losing users, storage objects, or sessions**.
 
 Repeat the whole procedure once per deployment. Each deployment has its own `CONTAINER_PREFIX`, referred to as `<PREFIX>` below (for example `my-supabase` or `baseloop-supabase`).
 
 ## What the upgrade does
 
 - **Security fix.** Old templates stored `JWT_SECRET` in Postgres as the database setting `app.settings.jwt_secret` and re-injected it on every PostgREST request. Any database role, including `anon` calling a SQL function through the REST API, could read it and forge `service_role` tokens ([supabase/supabase#43513](https://github.com/supabase/supabase/issues/43513)). The new compose never writes it, and a one-shot `db-jwt-reset` job removes it from your existing database on every deploy.
-- **Image bump** to Postgres 17.6.1.136, Kong 3.9.3, GoTrue v2.196.0, PostgREST v14.17, Realtime v2.134.10, Storage v1.74.0, imgproxy v3.31.4, postgres-meta v0.99.0, Studio 2026.09.07, Logflare 1.50.10, edge-runtime v1.76.2, Supavisor 2.9.12.
-- **Config changes** required by those versions (Kong routes, Vector config, renamed env vars). The env changes are listed in step 3.
+- **Image bump** to Postgres 17.12.0.002, Kong 3.9.5, GoTrue v2.199.0, PostgREST v14.18, Realtime v2.177.1, Storage v1.98.7, imgproxy v4.0.25 (image moved to `ghcr.io/imgproxy/imgproxy`), postgres-meta v0.100.1, Studio 2026.11.30, Logflare 1.56.0, Vector 0.62.0, edge-runtime v1.79.2, Supavisor 2.10.2.
+- **Config changes** required by those versions (Kong routes, Vector config, renamed env vars, Realtime entrypoint and clustering variables, imgproxy v4 limits). The env changes are listed in step 3; the rest is inside the compose.
 
-Postgres stays on the 17.6 line, so the existing data directory is reused as-is. Auth, Storage, Realtime, Logflare and Supavisor apply their own **forward-only** schema migrations on first boot of the new images; that is normal and takes under a minute.
+Postgres stays on major version 17 (17.6.1.136 to 17.12.0.002 is a minor upgrade), so the existing data directory is reused as-is. Installed extensions keep their current SQL version and run on the newer libraries; leave them like that if you want to be able to roll back to the previous image, or run `ALTER EXTENSION <name> UPDATE` later for the ones you want to move forward. Auth, Storage, Realtime, Logflare and Supavisor apply their own **forward-only** schema migrations on first boot of the new images; that is normal and takes under a minute.
 
 Expected downtime: 2 to 5 minutes while containers are recreated. User sessions survive because `JWT_SECRET` does not change (unless you choose to rotate it in step 6).
 
 > **Still on Postgres 15?** If step 1 shows `supabase/postgres:15.x`, do the major upgrade as part of step 4 with [`utils/upgrade-pg17-dokploy.sh`](utils/upgrade-pg17-dokploy.sh) (upstream's pg_upgrade procedure adapted to the Dokploy layout): run its `build` phase while the stack is up, stop the stack, run `upgrade`, deploy the new compose, then run `post`. It keeps the Postgres 15 directory as `data.bak.pg15` for rollback. **Never deploy the 17.x image on a 15 data directory first**: it refuses to start, but its entrypoint chowns the data directory to a different uid and leaves a pid file that blocks the upgrade helper (the script repairs both, but avoid it).
+
+---
+
+## Already on the September 2026 templates? Read this first
+
+If your deployment was created from, or already upgraded to, the previous version of these templates (GoTrue v2.196, Studio 2026.09.07), the steps below still apply (backup, paste compose, deploy, verify), but step 3 has no renames for you. What changes instead:
+
+**Your env file wins over the new defaults.** A default in the compose only applies when the variable is missing from the Dokploy environment. Your environment almost certainly has these lines from the old env template, and they keep their old meaning until you edit them:
+
+| In your env today | New default | Before you change it |
+|-------------------|-------------|----------------------|
+| `FUNCTIONS_VERIFY_JWT=false` | `true` | Every edge function is public while this is `false`. Find the functions that are called without a user JWT (webhooks, cron) and give them their own secret check, then switch. |
+| `ENABLE_PHONE_SIGNUP=true`, `ENABLE_PHONE_AUTOCONFIRM=true` | `false` | Set both to `false` unless you have an SMS provider configured and use phone login. |
+| `ADDITIONAL_REDIRECT_URLS=https://<supabase-host>/*,...` | your app only | Remove the Supabase host and any `localhost` entry; list exact URLs of your app. Make sure your app's `redirectTo` / `emailRedirectTo` values are on the list first, or logins will land on `SITE_URL`. |
+| `SITE_URL=<supabase-host or localhost>` | your app | Point it at your application. |
+
+**New behaviour that applies as soon as you deploy:**
+
+- Kong limits Auth attempts per address and per account, and adds sandbox headers to Storage responses. See [Security hardening](README.md#security-hardening).
+- If your application calls Auth **from its own servers**, set `SB_OWN_EGRESS_IPS` to their public addresses **before** deploying, otherwise all your users share one per-address limit and sign-ins start failing with `429` under load. Then send `x-forwarded-client-ip` from those servers.
+- Email codes and links expire after one hour (`MAILER_OTP_EXP=3600`; GoTrue's own default is 24 hours). Set `MAILER_OTP_EXP` if you need longer.
+- A blank secret now stops the deploy with `required variable ... is missing a value`. If Realtime's key was never in your env (very old deployments had it fixed in the compose), add `REALTIME_DB_ENC_KEY` with the value your running Realtime container uses: `docker exec realtime-dev.<PREFIX>-realtime printenv DB_ENC_KEY`. Do not generate a new one, it decrypts existing tenant settings.
+- HTML or SVG files that you serve to browsers straight from a storage URL no longer run scripts.
+- **The database ports are published on `127.0.0.1` only.** If anything connects to Postgres or the pooler through the server's public address (an app on another server, CI migrations, a BI tool), it stops working when you deploy. Either move those clients to the Docker network, an SSH tunnel or a private network address first ([Database ports](README.md#database-ports)), or add `DB_BIND_ADDRESS=0.0.0.0` to keep the old behaviour until you have, with a firewall in front.
+
+New optional variables (`SB_OWN_EGRESS_IPS`, `SB_RL_*`, `MAILER_OTP_EXP`, `MAILER_OTP_LENGTH`, `DB_BIND_ADDRESS`) are in the env templates with their defaults.
+
+After deploying, check the hardening is live:
+
+```bash
+# the Kong container must be new (seconds or minutes old)
+docker ps --filter "name=<PREFIX>-kong" --format '{{.Names}}\t{{.Status}}'
+# storage answers carry the headers
+curl -sI https://<your-domain>/storage/v1/object/public/<bucket>/<object> | grep -i -E 'x-content-type-options|content-security-policy'
+# wrong codes for one account: the 11th and 12th are refused with 429
+for i in $(seq 1 12); do curl -s -o /dev/null -w '%{http_code} ' -X POST https://<your-domain>/auth/v1/verify \
+  -H "apikey: <ANON_KEY>" -H 'Content-Type: application/json' -d '{"type":"email","email":"nobody@example.com","token":"000000"}'; done; echo
+```
+
+The last command should print ten `403` (or `400`) answers followed by two `429`. It locks `nobody@example.com` for ten minutes, nothing else.
 
 ---
 
@@ -146,7 +186,7 @@ Then, in the browser: log into Studio, open an existing table, open **Storage** 
 
 **GraphQL.** Databases that already had `pg_graphql` keep it. Check with `select extname from pg_extension where extname='pg_graphql';`. If it is missing and you use `/graphql/v1`, run `create extension pg_graphql;`.
 
-**Direct database clients** (Prisma migrations, psql) keep working unchanged: same host port, same password. TLS is now available on the direct port, so you can add `?sslmode=require`.
+**Direct database clients** (Prisma migrations, psql) keep the same port and password, but the port is now published on `DB_BIND_ADDRESS` (default `127.0.0.1`), see the note at the top of this guide. TLS is now available on the direct port, so you can add `?sslmode=require`.
 
 ## Step 6: Decide whether to rotate the JWT secret
 
