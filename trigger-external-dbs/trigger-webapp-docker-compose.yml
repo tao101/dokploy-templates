@@ -95,32 +95,32 @@ services:
       APP_ORIGIN: "https://${TRIGGER_DOMAIN}"
       LOGIN_ORIGIN: "https://${TRIGGER_DOMAIN}"
       API_ORIGIN: "https://${TRIGGER_DOMAIN}"
-      SESSION_SECRET: "${SESSION_SECRET}"
-      MAGIC_LINK_SECRET: "${MAGIC_LINK_SECRET}"
+      SESSION_SECRET: "${SESSION_SECRET:?required}"
+      MAGIC_LINK_SECRET: "${MAGIC_LINK_SECRET:?required}"
       # A magic link only works in the browser that asked for it.
       MAGIC_LINK_SAME_BROWSER_REQUIRED: "${MAGIC_LINK_SAME_BROWSER_REQUIRED:-true}"
-      ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
-      PROVIDER_SECRET: "${PROVIDER_SECRET}"
-      COORDINATOR_SECRET: "${COORDINATOR_SECRET}"
-      MANAGED_WORKER_SECRET: "${MANAGED_WORKER_SECRET}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:?required}"
+      PROVIDER_SECRET: "${PROVIDER_SECRET:?required}"
+      COORDINATOR_SECRET: "${COORDINATOR_SECRET:?required}"
+      MANAGED_WORKER_SECRET: "${MANAGED_WORKER_SECRET:?required}"
       # Temporary upgrade escape hatch only; keep disabled for normal operation.
       ALLOW_INSECURE_DEFAULT_SECRETS: "${ALLOW_INSECURE_DEFAULT_SECRETS:-0}"
       # External databases via DB_HOST (DB server public IP)
-      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD}@${DB_HOST}:5432/${POSTGRES_DB:-trigger}?schema=public&sslmode=disable"
+      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD:?required}@${DB_HOST:?required}:5432/${POSTGRES_DB:-trigger}?schema=public&sslmode=disable"
       DIRECT_URL: "postgresql://postgres:${POSTGRES_PASSWORD}@${DB_HOST}:5432/${POSTGRES_DB:-trigger}?schema=public&sslmode=disable"
       REDIS_HOST: "${DB_HOST}"
       REDIS_PORT: 6379
-      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?required}"
       REDIS_TLS_DISABLED: "true"
       ELECTRIC_ORIGIN: "http://${DB_HOST}:3000"
       DEV_OTEL_EXPORTER_OTLP_ENDPOINT: "https://${TRIGGER_DOMAIN}/otel"
       DEPLOY_REGISTRY_HOST: "${REGISTRY_DOMAIN}"
       DEPLOY_REGISTRY_NAMESPACE: "${REGISTRY_NAMESPACE:-trigger}"
       DEPLOY_REGISTRY_USERNAME: "${REGISTRY_USERNAME:-trigger}"
-      DEPLOY_REGISTRY_PASSWORD: "${REGISTRY_PASSWORD}"
+      DEPLOY_REGISTRY_PASSWORD: "${REGISTRY_PASSWORD:?required}"
       OBJECT_STORE_BASE_URL: "http://${DB_HOST}:9000"
       OBJECT_STORE_ACCESS_KEY_ID: "${MINIO_ROOT_USER:-admin}"
-      OBJECT_STORE_SECRET_ACCESS_KEY: "${MINIO_PASSWORD}"
+      OBJECT_STORE_SECRET_ACCESS_KEY: "${MINIO_PASSWORD:?required}"
       # The artifacts service has its own variables and ignores OBJECT_STORE_*.
       ARTIFACTS_OBJECT_STORE_BASE_URL: "http://${DB_HOST}:9000"
       ARTIFACTS_OBJECT_STORE_ACCESS_KEY_ID: "${MINIO_ROOT_USER:-admin}"
@@ -133,7 +133,7 @@ services:
       TRIGGER_BOOTSTRAP_ENABLED: 1
       TRIGGER_BOOTSTRAP_WORKER_GROUP_NAME: bootstrap
       TRIGGER_BOOTSTRAP_WORKER_TOKEN_PATH: /home/node/shared/worker_token
-      CLICKHOUSE_URL: "http://${CLICKHOUSE_ADMIN_USER:-default}:${CLICKHOUSE_PASSWORD}@${DB_HOST}:8123?secure=false"
+      CLICKHOUSE_URL: "http://${CLICKHOUSE_ADMIN_USER:-default}:${CLICKHOUSE_PASSWORD:?required}@${DB_HOST}:8123?secure=false"
       EVENTS_CLICKHOUSE_URL: "http://${CLICKHOUSE_ADMIN_USER:-default}:${CLICKHOUSE_PASSWORD}@${DB_HOST}:8123"
       LOGS_CLICKHOUSE_URL: "http://${CLICKHOUSE_ADMIN_USER:-default}:${CLICKHOUSE_PASSWORD}@${DB_HOST}:8123"
       QUERY_CLICKHOUSE_URL: "http://${CLICKHOUSE_ADMIN_USER:-default}:${CLICKHOUSE_PASSWORD}@${DB_HOST}:8123"
@@ -159,7 +159,7 @@ services:
       APP_LOG_LEVEL: info
       TRIGGER_TELEMETRY_DISABLED: 0
       # ── Email (SMTP via Mailjet) ──
-      WHITELISTED_EMAILS: ".*@yourcompany\\.com"
+      WHITELISTED_EMAILS: "${WHITELISTED_EMAILS:?required}"
       EMAIL_TRANSPORT: "smtp"
       FROM_EMAIL: "noreply@yourdomain.com"
       SMTP_HOST: "in-v3.mailjet.com"
@@ -179,7 +179,7 @@ services:
       # ORG_SLACK_INTEGRATION_CLIENT_ID: ""
       # ORG_SLACK_INTEGRATION_CLIENT_SECRET: ""
       # ── Admin Auto-Promotion ──
-      ADMIN_EMAILS: ".*@yourcompany\\.com"
+      ADMIN_EMAILS: "${ADMIN_EMAILS:-}"
     volumes:
       - "shared-data:/home/node/shared"
     healthcheck:
@@ -272,7 +272,7 @@ volumes:
     driver: local
     driver_opts:
       type: nfs
-      o: "addr=${NFS_SERVER_IP},rw,nolock,soft,nfsvers=4"
+      o: "addr=${NFS_SERVER_IP:?required},rw,nolock,soft,nfsvers=4"
       device: ":/srv/nfs/trigger-shared"
   registry-data:
 

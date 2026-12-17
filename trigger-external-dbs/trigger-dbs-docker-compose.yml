@@ -6,9 +6,10 @@
 # Services: postgres, redis, electric, clickhouse, minio, minio-init
 # Deploy this FIRST, before the webapp compose.
 #
-# All services expose ports on the host. The webapp connects via DB_HOST:port.
-# Firewall rules on this server MUST restrict access to the webapp server IP only.
-# See server-setup-dbs.md for firewall configuration.
+# The datastore ports are published on DBS_BIND_ADDRESS only (required): the private
+# network address of this server that the webapp server reaches. Docker publishes
+# ports ahead of ufw, so a host firewall does not protect a port bound to a public
+# address. See server-setup-dbs.md.
 
 name: trigger-dbs
 
@@ -19,7 +20,7 @@ services:
     restart: unless-stopped
     shm_size: ${PG_SHM_SIZE:-8g}
     ports:
-      - "5432:5432"
+      - "${DBS_BIND_ADDRESS:?required}:5432:5432"
     command:
       - -c
       - wal_level=logical
@@ -74,7 +75,7 @@ services:
       - statement_timeout=${PG_STATEMENT_TIMEOUT:-30000}
     environment:
       POSTGRES_USER: "postgres"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?required}"
       POSTGRES_DB: "${POSTGRES_DB:-trigger}"
     volumes:
       - "postgres-data:/var/lib/postgresql/data"
@@ -95,11 +96,11 @@ services:
     container_name: ${CONTAINER_PREFIX}-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "${DBS_BIND_ADDRESS:?required}:6379:6379"
     # Optimized for 8 vCPU / 16GB RAM - tuned for shared server
     command: >-
       redis-server
-      --requirepass ${REDIS_PASSWORD}
+      --requirepass ${REDIS_PASSWORD:?required}
       --maxmemory ${REDIS_MAXMEMORY:-12gb}
       --maxmemory-policy noeviction
       --appendonly yes
@@ -132,11 +133,11 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "3000:3000"
+      - "${DBS_BIND_ADDRESS:?required}:3000:3000"
     environment:
       # Uses intra-compose hostname (postgres) for internal communication
       DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trigger}?schema=public&sslmode=disable"
-      ELECTRIC_SECRET: "${ELECTRIC_SECRET}"
+      ELECTRIC_SECRET: "${ELECTRIC_SECRET:?required}"
       ELECTRIC_USAGE_REPORTING: "false"
       # Pool size budgeted for 8 vCPU / 16GB RAM (PG max_connections=550)
       ELECTRIC_DB_POOL_SIZE: 200
@@ -158,14 +159,14 @@ services:
     container_name: ${CONTAINER_PREFIX}-clickhouse
     restart: unless-stopped
     ports:
-      - "8123:8123"
+      - "${DBS_BIND_ADDRESS:?required}:8123:8123"
     ulimits:
       nofile:
         soft: 262144
         hard: 262144
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:-default}
-      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD}"
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?required}"
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     # Inline config creation - Optimized for 8 vCPU / 16GB RAM
     command:
@@ -267,12 +268,13 @@ services:
     container_name: ${CONTAINER_PREFIX}-minio
     restart: unless-stopped
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${DBS_BIND_ADDRESS:?required}:9000:9000"
+      # MinIO console: this server only, reach it through an SSH tunnel.
+      - "127.0.0.1:9001:9001"
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD}"
+      MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD:?required}"
       MINIO_BROWSER: "on"
     volumes:
       - "minio-data:/data"

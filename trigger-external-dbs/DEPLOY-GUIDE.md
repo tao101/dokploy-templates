@@ -27,7 +27,8 @@ Deploy `trigger-dbs-docker-compose.yml` on the DB server first, then the webapp,
    metadata on first start, and going back to 25.8 on the same volume is not supported.
 2. Keep every secret, database password, the registry password and the worker token unchanged.
 3. Paste the new compose files and redeploy. Nothing has to change in the environment for the
-   version itself:
+   version itself (see "Security Defaults" below for the variables that are now required:
+   `WHITELISTED_EMAILS`, and `DBS_BIND_ADDRESS` on the DB server):
    - The webapp compose uses the current Run Engine variable names (`COMMON_WORKER_CONCURRENCY_LIMIT`,
      `RUN_ENGINE_MASTER_QUEUE_*`, `RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS`); the old
      `WORKER_CONCURRENCY`, `MASTER_QUEUE_*`, `MARQS_*` names are ignored by this version.
@@ -57,6 +58,25 @@ Deploy `trigger-dbs-docker-compose.yml` on the DB server first, then the webapp,
 supervisor differently. These templates stay on the 4.8 line until that migration has been
 tested; do not just change the tag.
 
+## Security Defaults
+
+- **Secrets are required.** The env templates ship blank secrets and the compose refuses to
+  deploy while one is blank (`required variable ... is missing a value`). Generate each with
+  `openssl rand -hex 16`. Existing deployments already have them set.
+- **Sign-in is closed by default.** `WHITELISTED_EMAILS` is required: a regex of the email
+  addresses that may log in, for example `.*@yourcompany\.com`. Without it anyone who reaches the
+  login page can create an account and an organisation on your instance. `ADMIN_EMAILS` (optional)
+  promotes matching users to admin; leave it empty unless you need it.
+- **Magic links only work in the browser that requested them**
+  (`MAGIC_LINK_SAME_BROWSER_REQUIRED=true`).
+- **Workers accept no inbound connections.** The supervisor port 8020 is published on
+  `127.0.0.1`; task containers reach it over the `trigger-tasks` network.
+- **The datastore ports are published on a private address only.** `DBS_BIND_ADDRESS` is
+  required on the DB server and must be its private network address; `DB_HOST` on the webapp is
+  the same address. `ufw` does not filter ports that Docker publishes, see
+  [`server-setup-dbs.md`](server-setup-dbs.md) section 6.
+- Only ports 80/443 (Traefik) and SSH need to be open to the internet, on the webapp server.
+
 ## Architecture
 
 ```
@@ -64,10 +84,10 @@ tested; do not just change the tag.
 trigger-dbs (Compose)                   trigger-webapp (Stack)                  trigger-worker (Compose)
 Standalone Docker, exposed ports        Only Swarm component                    Standalone Docker
   postgres :5432 ──┐                      trigger:3000 (replicas)  <────────── supervisor:8020
-  redis :6379 ─────┤  public IP           registry:5000 (1 replica)             docker-proxy
-  clickhouse :8123 ┤  (firewall-          |                                     task containers
-  electric :3000 ──┤   restricted         connects via DB_HOST:port:            (trigger-tasks bridge network)
-  minio :9000/:9001┘   to webapp IP)      ${DB_HOST}:5432 (postgres)
+  redis :6379 ─────┤  private IP          registry:5000 (1 replica)             docker-proxy
+  clickhouse :8123 ┤  (DBS_BIND_          |                                     task containers
+  electric :3000 ──┤   ADDRESS)           connects via DB_HOST:port:            (trigger-tasks bridge network)
+  minio :9000      ┘                      ${DB_HOST}:5432 (postgres)
                                           ${DB_HOST}:6379 (redis)
                                           ${DB_HOST}:8123 (clickhouse)
                                           ${DB_HOST}:3000 (electric)
@@ -80,9 +100,9 @@ Standalone Docker, exposed ports        Only Swarm component                    
 - **Workers**: Dokploy remote servers, **Compose** (`docker compose up`) — standalone Docker, one per remote server, `trigger-tasks` bridge network for task containers
 
 **Communication flow:**
-- **Webapp -> DBs**: Via `DB_HOST:port` (DB server's public IP, firewall-restricted to webapp IP only)
+- **Webapp -> DBs**: Via `DB_HOST:port`, the DB server's private network address (`DBS_BIND_ADDRESS` there)
 - **Worker -> Webapp**: HTTPS via public `TRIGGER_API_URL` (no firewall issue)
-- **Webapp -> Worker**: HTTP to supervisor port 8020 (firewall-restricted to webapp IP on each worker server)
+- **Webapp -> Worker**: none. The supervisor pulls work from the webapp; port 8020 is for the task containers on the worker itself.
 - **Worker -> Registry**: HTTPS via public `DOCKER_REGISTRY_URL` (pulls task images)
 
 ## Prerequisites
@@ -91,7 +111,7 @@ Standalone Docker, exposed ports        Only Swarm component                    
 - 1+ Dokploy **remote servers** for databases (standalone Docker, NOT in Swarm)
 - 1+ Dokploy **remote servers** for workers (standalone Docker, NOT in Swarm)
 - **Network**: Webapp server must be able to reach DB server ports: 5432 (postgres), 6379 (redis), 3000 (electric), 8123 (clickhouse), 9000 (minio)
-- **Network**: Webapp server must be able to reach each worker server on port 8020
+- **Network**: a private network between the webapp server and the DB server (workers only need outbound HTTPS)
 - DNS records:
   - `trigger.yourdomain.com` -> Webapp server IP
   - `registry.yourdomain.com` -> Webapp server IP
@@ -118,7 +138,7 @@ deployment, generate each value and copy it to every env file marked `Yes`.
 1. Run **[`../SERVER-SETUP.md`](../SERVER-SETUP.md)** first (system updates, Dokploy install, Docker daemon tuning, kernel params, file descriptors, swap, firewall, NTP).
 2. Then run **`server-setup-dbs.md`** on the DB server for database-specific tuning: `vm.overcommit_memory=1` (Redis), high `fs.file-max` (ClickHouse), huge pages (PostgreSQL).
 
-**Note:** `server-setup-dbs.md` now includes firewall rules that restrict database ports (5432, 6379, 3000, 8123, 9000, 9001) to the webapp server's IP only. Make sure to set the correct webapp IP when running the script.
+**Note:** set `DBS_BIND_ADDRESS` in `trigger-dbs.env` to the DB server's private network address before deploying. `server-setup-dbs.md` section 6 explains why a host firewall alone does not protect these ports.
 
 Verify output shows all expected values.
 
@@ -167,7 +187,7 @@ nc -zv <DB_HOST> 8123    # clickhouse
 nc -zv <DB_HOST> 9000    # minio
 ```
 
-Replace `<DB_HOST>` with the DB server's public IP. All should report "Connection succeeded" or "open". If any fail, check the firewall rules on the DB server (the webapp IP must be allowed).
+Replace `<DB_HOST>` with the DB server's private network address. All should report "Connection succeeded" or "open". If any fail, check that `DBS_BIND_ADDRESS` on the DB server is the address you are testing and that both servers are on the same private network.
 
 ## Step 3: Prepare the Webapp Server
 
@@ -176,7 +196,7 @@ Replace `<DB_HOST>` with the DB server's public IP. All should report "Connectio
 
 ## Step 4: Deploy Webapp as Dokploy Stack
 
-The webapp is deployed as a **Stack** (not Compose) to enable Docker Swarm replicas for high availability. It connects to the external databases via `DB_HOST:port` (the DB server's public IP).
+The webapp is deployed as a **Stack** (not Compose) to enable Docker Swarm replicas for high availability. It connects to the external databases via `DB_HOST:port` (the DB server's private network address).
 
 ### 4.1 Create Stack Project
 
@@ -196,7 +216,7 @@ Copy the entire contents of `trigger-webapp-docker-compose.yml` into the stack e
 3. Paste into the environment variables section
 
 **Required env vars to set:**
-- `DB_HOST` -- the DB server's public IP address (used to construct connection strings for postgres, redis, clickhouse, electric, minio)
+- `DB_HOST` -- the DB server's private network address address (used to construct connection strings for postgres, redis, clickhouse, electric, minio)
 - `REDIS_PASSWORD` -- must match the value in `trigger-dbs.env`
 - All other shared secrets (`POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `MINIO_PASSWORD`) must also match `trigger-dbs.env`
 
@@ -326,9 +346,7 @@ docker service ps trigger-webapp_trigger
 Repeat this step for **each** of your 4 worker servers.
 
 1. Run **[`../SERVER-SETUP.md`](../SERVER-SETUP.md)** first on each worker server.
-2. Then run **`server-setup-worker.md`** on each worker server for worker-specific tuning: ephemeral port range expansion (`ip_local_port_range`) and port 8020 firewall rules.
-
-Replace `WEBAPP_IP` with your webapp server's actual IP address in the firewall commands.
+2. Then run **`server-setup-worker.md`** on each worker server for worker-specific tuning: ephemeral port range expansion (`ip_local_port_range`).
 
 ## Step 9: Deploy Workers on Dokploy
 
@@ -396,7 +414,7 @@ nc -zv <DB_HOST> 8123    # clickhouse
 nc -zv <DB_HOST> 9000    # minio
 ```
 
-Replace `<DB_HOST>` with the DB server's public IP.
+Replace `<DB_HOST>` with the DB server's private network address.
 
 ### 10.2 Worker -> Webapp (HTTPS)
 
@@ -408,20 +426,15 @@ curl -s https://trigger.yourdomain.com/api/v1/health
 
 Should return a 200 response.
 
-### 10.3 Webapp -> Worker Supervisor (Port 8020)
+### 10.3 Supervisor Health (on each worker)
 
-From the webapp server, verify connectivity to **each** worker:
+The webapp does not connect to the workers. Check the supervisor on each worker server itself:
 
 ```bash
-curl -s http://<worker-1-ip>:8020/health
-curl -s http://<worker-2-ip>:8020/health
-curl -s http://<worker-3-ip>:8020/health
-curl -s http://<worker-4-ip>:8020/health
+curl -s http://127.0.0.1:8020/health
 ```
 
-Should return a 200 response. If it times out, check:
-- Firewall on worker server allows webapp IP on port 8020
-- The supervisor container is running and healthy
+Should return a 200 response. If not, check that the supervisor container is running and healthy.
 
 ### 10.4 Worker -> Registry (HTTPS)
 
@@ -513,10 +526,10 @@ docker service inspect trigger-webapp_trigger --pretty
 **Symptom:** Trigger service crash-loops with "connection refused" to postgres.
 
 **Fix:**
-- Verify `DB_HOST` is set correctly in `trigger-webapp.env` (should be the DB server's public IP)
+- Verify `DB_HOST` is set correctly in `trigger-webapp.env` (should be the DB server's private network address)
 - Verify DB compose is deployed and all services are healthy on the DB server
 - Test port connectivity from the webapp server: `nc -zv <DB_HOST> 5432`
-- Check firewall rules on the DB server allow the webapp server's IP on ports 5432, 6379, 3000, 8123, 9000
+- Check that `DB_HOST` equals `DBS_BIND_ADDRESS` in `trigger-dbs.env` and that both servers are attached to the same private network
 - Check shared secrets match between `trigger-dbs.env` and `trigger-webapp.env`
 
 ### DB ports not reachable from webapp
@@ -524,11 +537,9 @@ docker service inspect trigger-webapp_trigger --pretty
 **Symptom:** `nc -zv <DB_HOST> 5432` times out or connection refused from the webapp server.
 
 **Fix:**
-- Check firewall rules on the DB server: `sudo ufw status` (or `firewall-cmd --list-all`)
-- Verify the webapp server's IP is allowed on ports 5432, 6379, 3000, 8123, 9000, 9001
-- Verify ports are exposed on the DB server: `docker ps --filter "name=trigger-dbs" --format "table {{.Names}}\t{{.Ports}}"`
-- If ports show but are unreachable, the firewall is likely blocking -- re-run `server-setup-dbs.md` firewall section with the correct webapp IP
-- Test from the DB server itself: `nc -zv 127.0.0.1 5432` (if this fails, the container isn't exposing the port)
+- Verify the ports are published on the private address (`DBS_BIND_ADDRESS`), not on `127.0.0.1` or a public address: `docker ps --filter "name=trigger-dbs" --format "table {{.Names}}\t{{.Ports}}"`
+- If the ports show but are unreachable, the two servers are not on the same private network, or a firewall between them (cloud firewall, `DOCKER-USER` rules from `server-setup-dbs.md` section 6) drops the webapp's address
+- Test from the DB server itself: `nc -zv <DBS_BIND_ADDRESS> 5432` (if this fails, the container isn't publishing the port)
 
 ### Redis authentication failed
 
@@ -549,14 +560,14 @@ docker service inspect trigger-webapp_trigger --pretty
 - Verify the webapp service is running: `docker service ls --filter "name=trigger-webapp_trigger"`
 - Check service logs: `docker service logs trigger-webapp_trigger --tail 50`
 
-### Webapp can't reach supervisor on port 8020
+### Tasks stay queued
 
 **Symptom:** Tasks stay in "queued" state, never start executing.
 
 **Fix:**
-- Check firewall on **each** worker server: `sudo ufw status` (or `firewall-cmd --list-all`)
-- Verify webapp IP is allowed on port 8020
-- Test from webapp server: `curl http://<worker-ip>:8020/health`
+- Check the supervisor logs on **each** worker: it must be dequeuing from `TRIGGER_API_URL` without auth errors (`TRIGGER_WORKER_TOKEN`, `MANAGED_WORKER_SECRET`).
+- From the worker, `curl -s -o /dev/null -w '%{http_code}' $TRIGGER_API_URL/healthcheck` must print 200.
+- The worker must be able to pull from the registry (`DOCKER_REGISTRY_URL`, `REGISTRY_PASSWORD`).
 
 ### Worker token invalid
 
@@ -623,7 +634,7 @@ docker service inspect trigger-webapp_trigger --pretty
 | `trigger-webapp.env` | Webapp environment with shared secrets, domains, `DB_HOST`, Swarm deploy resource limits |
 | `trigger-worker-docker-compose.yml` | Worker compose (supervisor, docker-proxy) -- deploy one per Dokploy remote worker server |
 | `trigger-worker.env` | Worker environment with matching secrets and scaling settings |
-| `server-setup-dbs.md` | Host kernel tuning + firewall rules for dedicated database remote server |
+| `server-setup-dbs.md` | Host kernel tuning + private-network setup for the dedicated database remote server |
 | `server-setup-webapp.md` | Host tuning for webapp server (lighter, no DB tuning) |
-| `server-setup-worker.md` | Host kernel tuning + firewall for worker remote server |
+| `server-setup-worker.md` | Host kernel tuning for worker remote server |
 | `DEPLOY-GUIDE.md` | This guide |

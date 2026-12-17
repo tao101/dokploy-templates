@@ -27,7 +27,8 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
    metadata on first start, and going back to 25.8 on the same volume is not supported.
 2. Keep every secret, database password, the registry password and the worker token unchanged.
 3. Paste the new compose files and redeploy. Nothing has to change in the environment for the
-   version itself:
+   version itself (see "Security Defaults" below for the variables that are now required:
+   `WHITELISTED_EMAILS`):
    - The webapp compose uses the current Run Engine variable names (`COMMON_WORKER_CONCURRENCY_LIMIT`,
      `RUN_ENGINE_MASTER_QUEUE_*`, `RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS`); the old
      `WORKER_CONCURRENCY`, `MASTER_QUEUE_*`, `MARQS_*` names are ignored by this version.
@@ -57,13 +58,30 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
 supervisor differently. These templates stay on the 4.8 line until that migration has been
 tested; do not just change the tag.
 
+## Security Defaults
+
+- **Secrets are required.** The env templates ship blank secrets and the compose refuses to
+  deploy while one is blank (`required variable ... is missing a value`). Generate each with
+  `openssl rand -hex 16`. Existing deployments already have them set.
+- **Sign-in is closed by default.** `WHITELISTED_EMAILS` is required: a regex of the email
+  addresses that may log in, for example `.*@yourcompany\.com`. Without it anyone who reaches the
+  login page can create an account and an organisation on your instance. `ADMIN_EMAILS` (optional)
+  promotes matching users to admin; leave it empty unless you need it.
+- **Magic links only work in the browser that requested them**
+  (`MAGIC_LINK_SAME_BROWSER_REQUIRED=true`).
+- **Workers accept no inbound connections.** The supervisor port 8020 is published on
+  `127.0.0.1`; task containers reach it over `dokploy-network`.
+- **The datastores are not published on the host.** Postgres, Redis, ClickHouse, Electric and
+  MinIO are only reachable on the compose network.
+- Only ports 80/443 (Traefik) and SSH need to be open on either server.
+
 ## Architecture
 
 ```
 [Webapp Server]                         [Worker Server]
 trigger:3000 (HTTPS, public)  <------   supervisor (connects via TRIGGER_API_URL)
 postgres:5432                           supervisor:8020 (workload API)
-redis:6379                     ------>  (webapp calls supervisor:8020)
+redis:6379                              (task containers only, not published)
 clickhouse:8123                         docker-proxy:2375
 electric:3000                           /var/run/docker.sock
 minio:9000                              |
@@ -72,7 +90,7 @@ registry:5000 (HTTPS, public)           task containers (spawned)
 
 **Communication flow:**
 - **Worker -> Webapp**: HTTPS via public `TRIGGER_API_URL` (no firewall issue)
-- **Webapp -> Worker**: HTTP to supervisor port 8020 (needs firewall rule on worker server)
+- **Webapp -> Worker**: none. The supervisor pulls work from the webapp; port 8020 is for the task containers on the worker itself.
 - **Worker -> Registry**: HTTPS via public `DOCKER_REGISTRY_URL` (pulls task images)
 
 ## Prerequisites
@@ -201,11 +219,9 @@ If you don't see the worker token in the logs, you can also find it in the Trigg
 ## Step 5: Prepare the Worker Server
 
 1. Run **[`../SERVER-SETUP.md`](../SERVER-SETUP.md)** first (system updates, Dokploy install, Docker daemon tuning, kernel params, file descriptors, swap, firewall, NTP).
-2. Then run **`server-setup-worker.md`** on the worker server for worker-specific tuning: ephemeral port range expansion (`ip_local_port_range`) and port 8020 firewall rules.
+2. Then run **`server-setup-worker.md`** on the worker server for worker-specific tuning: ephemeral port range expansion (`ip_local_port_range`).
 
-Replace `WEBAPP_IP` with your webapp server's actual IP address in the firewall commands.
-
-Verify output shows all expected values and firewall rules are applied.
+Verify output shows all expected values.
 
 ## Step 6: Deploy Worker on Dokploy
 
@@ -262,20 +278,15 @@ curl -s https://trigger.yourdomain.com/api/v1/health
 
 Should return a 200 response. This is the public HTTPS endpoint - no special firewall rules needed.
 
-### 7.2 Webapp -> Worker Supervisor (Port 8020)
+### 7.2 Supervisor Health (on the worker)
 
-The webapp needs to reach the supervisor's workload API on port 8020. The worker compose publishes this port to the host (`ports: ["8020:8020"]`), and the firewall rule from `server-setup-worker.md` restricts access to the webapp IP only.
-
-From the webapp server, verify connectivity:
+The webapp does not connect to the worker. Check the supervisor on the worker server itself:
 
 ```bash
-curl -s http://<worker-server-ip>:8020/health
+curl -s http://127.0.0.1:8020/health
 ```
 
-Should return a 200 response. If it times out, check:
-- Firewall on worker server allows webapp IP on port 8020 (set in `server-setup-worker.md`)
-- The supervisor container is running and healthy
-- Port 8020 is published (verify with `docker port <supervisor-container>`)
+Should return a 200 response. If not, check that the supervisor container is running and healthy.
 
 ### 7.3 Worker -> Registry (HTTPS)
 
@@ -358,15 +369,14 @@ BACKUP_S3_REGION=us-east-1
 - Check DNS resolution: `nslookup trigger.yourdomain.com` from worker server
 - Verify the webapp's trigger service is running: `docker ps | grep trigger`
 
-### Webapp can't reach supervisor on port 8020
+### Tasks stay queued
 
 **Symptom:** Tasks stay in "queued" state, never start executing.
 
 **Fix:**
-- Check firewall on worker server: `sudo ufw status` (or `firewall-cmd --list-all`)
-- Verify webapp IP is allowed on port 8020
-- Test from webapp server: `curl http://<worker-ip>:8020/health`
-- Check supervisor is running: `docker ps | grep supervisor`
+- Check the supervisor logs on the worker: it must be dequeuing from `TRIGGER_API_URL` without auth errors (`TRIGGER_WORKER_TOKEN`, `MANAGED_WORKER_SECRET`).
+- From the worker, `curl -s -o /dev/null -w '%{http_code}' $TRIGGER_API_URL/healthcheck` must print 200.
+- The worker must be able to pull from the registry (`DOCKER_REGISTRY_URL`, `REGISTRY_PASSWORD`).
 
 ### Worker token invalid
 
@@ -422,5 +432,5 @@ BACKUP_S3_REGION=us-east-1
 | `trigger-worker-docker-compose.yml` | Worker compose (supervisor, docker-proxy) |
 | `trigger-worker.env` | Worker environment with matching secrets and scaling settings |
 | `server-setup-webapp.md` | Host kernel tuning commands for webapp server |
-| `server-setup-worker.md` | Host kernel tuning + firewall commands for worker server |
+| `server-setup-worker.md` | Host kernel tuning for worker server |
 | `DEPLOY-GUIDE.md` | This guide |

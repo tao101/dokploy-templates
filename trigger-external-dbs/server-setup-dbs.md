@@ -83,48 +83,35 @@ If you enable huge pages, also add to `/etc/sysctl.conf`:
 echo "vm.nr_hugepages=2048" | sudo tee -a /etc/sysctl.conf
 ```
 
-## 6. Firewall — Restrict Database Ports
+## 6. Network — Keep the Datastore Ports Private
 
-The DB server exposes service ports on the host for the webapp to connect. Restrict access to the webapp server IP only.
+The compose publishes the datastore ports on `DBS_BIND_ADDRESS` only, and refuses to deploy
+without it. Set it to this server's **private network address** (Hetzner private network,
+WireGuard, Tailscale), the address the webapp server connects to, and use the same address as
+`DB_HOST` in `trigger-webapp.env`. The MinIO console (9001) is published on `127.0.0.1`; reach it
+through an SSH tunnel.
 
-Replace `WEBAPP_IP` with the actual public IP of your webapp server.
+Do not publish these ports on a public address and rely on `ufw`. Docker inserts its own
+forwarding rules ahead of the `ufw` INPUT rules, so `ufw deny 5432` does **not** block a port that
+Docker published. Postgres, Redis, ClickHouse, Electric and MinIO on a public address are
+reachable by everyone, whatever `ufw status` says.
 
-### Option A: ufw (Ubuntu/Debian)
+If the two servers share no private network and you have to use a public address:
 
-```bash
-sudo ufw allow from WEBAPP_IP to any port 5432 comment "Trigger.dev webapp -> postgres"
-sudo ufw allow from WEBAPP_IP to any port 6379 comment "Trigger.dev webapp -> redis"
-sudo ufw allow from WEBAPP_IP to any port 3000 comment "Trigger.dev webapp -> electric"
-sudo ufw allow from WEBAPP_IP to any port 8123 comment "Trigger.dev webapp -> clickhouse"
-sudo ufw allow from WEBAPP_IP to any port 9000 comment "Trigger.dev webapp -> minio API"
-sudo ufw allow from WEBAPP_IP to any port 9001 comment "Trigger.dev webapp -> minio console"
+1. Restrict the ports in a firewall outside the server (for example a Hetzner Cloud Firewall):
+   allow 5432, 6379, 3000, 8123 and 9000 from the webapp server's address only.
+2. Add the same restriction on the server in the chain Docker does honour. Replace `WEBAPP_IP`:
 
-# Block all other access to these ports
-sudo ufw deny 5432
-sudo ufw deny 6379
-sudo ufw deny 3000
-sudo ufw deny 8123
-sudo ufw deny 9000
-sudo ufw deny 9001
-```
+   ```bash
+   for port in 5432 6379 3000 8123 9000; do
+     sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport $port --ctdir ORIGINAL ! -s WEBAPP_IP -j DROP
+   done
+   # keep the rules across reboots
+   sudo apt-get install -y iptables-persistent && sudo netfilter-persistent save
+   ```
 
-### Option B: firewalld (RHEL/CentOS/Fedora)
-
-```bash
-for port in 5432 6379 3000 8123 9000 9001; do
-  sudo firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=WEBAPP_IP port protocol=tcp port=$port accept"
-done
-sudo firewall-cmd --reload
-```
-
-### Option C: iptables (fallback)
-
-```bash
-for port in 5432 6379 3000 8123 9000 9001; do
-  sudo iptables -A INPUT -p tcp --dport $port -s WEBAPP_IP -j ACCEPT
-  sudo iptables -A INPUT -p tcp --dport $port -j DROP
-done
-```
+3. Check from a machine that is **not** the webapp server: `nc -zv -w 3 <DB_SERVER_IP> 5432` must
+   time out, for every port.
 
 ## 7. Verify
 
