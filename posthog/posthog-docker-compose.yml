@@ -17,10 +17,11 @@
 #   - explicit memory limits on every service, and ClickHouse / Redpanda / Postgres / Celery /
 #     Nginx Unit / Node heaps sized for 16 GB instead of a 64 GB+ machine
 #
-# Domain setup (after first deploy):
-#   Dokploy UI -> compose service -> Domains -> Add Domain
+# Domain setup:
+#   Before the first deploy, set POSTHOG_DOMAIN in the env to your hostname (required).
+#   After the first deploy: Dokploy UI -> compose service -> Domains -> Add Domain
 #     Domain: posthog.yourdomain.com   Service: proxy   Container Port: 80   HTTPS: on
-#   Then set POSTHOG_DOMAIN in the env to the same host and redeploy.
+#   Then redeploy.
 
 name: posthog
 
