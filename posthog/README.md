@@ -39,6 +39,26 @@ echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 16)"
 First boot takes **20–35 minutes** — ~5 GB of images to pull and 5–15 minutes of Django and
 ClickHouse migrations. Full detail in [`DEPLOY-GUIDE.md`](DEPLOY-GUIDE.md).
 
+## Status: last synced with upstream on 2026-10-04
+
+The service set in this compose matches PostHog's hobby stack as it was on 2026-10-04. The images
+are rolling tags (`latest`, `master`), and upstream has since changed the stack around them:
+
+- the Node images moved to `ghcr.io/posthog/posthog-node`; `posthog/posthog-node:latest` on Docker
+  Hub, which this template still pulls, stopped being rebuilt
+- event ingestion was split into separate consumer and processor services
+- the personhog write path (`personhog-leader`, `-writer`, `-identity`, etcd) is new
+- `recording-api` is authorized by its own JWT key
+- object storage keys are generated per install and SeaweedFS moved to 4.54 with a different
+  start-up; ClickHouse moved to PostHog's own build (`ghcr.io/posthog/clickhouse-posthog`)
+- the async migrations framework was removed
+
+**A fresh deploy on today's `latest` has not been tested.** The list above comes from upstream's
+commit history, not from a failed deploy; treat the compose as unverified against current images
+until it has been re-synced with upstream and tested on a 16 GB server. An instance that is already running should stay on
+its pinned tags (see "Pinning image versions" in `DEPLOY-GUIDE.md`). SeaweedFS and ClickHouse are
+left at the versions this compose was tested with for the same reason.
+
 ## Three things to know before you commit a server to this
 
 **Point the domain at `proxy`, not `web`.** PostHog splits ingestion across separate containers —
@@ -55,6 +75,23 @@ This template ships explicit limits on all 35 containers and resizes ClickHouse,
 PostgreSQL, Celery, Nginx Unit and every Node heap down from upstream's much larger defaults —
 steady state lands around 12 GB. `server-setup.md` also deliberately **re-enables swap**, which
 the shared `../SERVER-SETUP.md` turns off, as an OOM safety net.
+
+## Security defaults
+
+- No port is published on the host. Only `proxy` (Caddy) is attached to `dokploy-network`;
+  Postgres, ClickHouse, Redis, Redpanda, Temporal and object storage are reachable on the compose
+  network only. Open nothing but 80/443 and SSH on the server; ports that Docker publishes are not
+  filtered by `ufw`.
+- The five secrets ship blank and the deploy fails until each is set, as does `POSTHOG_DOMAIN`.
+- `browserless` (headless Chromium, which loads URLs that come from outside) runs on its own
+  network, so a page it renders cannot reach the databases. Only `worker` and
+  `temporal-django-worker` join that network. Dokploy's "Isolated Deployment" option attaches every
+  service to one shared network and would undo this; leave it off for this stack.
+- Self-hosted PostHog has no open sign-up after the first organisation exists: create the first
+  account right after the first deploy, then invite the rest.
+- The compose and env together are larger than Dokploy can deploy on the panel's own server
+  (`spawn E2BIG`, see `../supabase/README.md`). This stack is meant for a remote server, where the
+  limit does not apply.
 
 ## Relationship to upstream
 
