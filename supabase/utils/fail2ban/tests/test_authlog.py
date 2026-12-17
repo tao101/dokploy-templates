@@ -6,9 +6,13 @@ for real attempts, with the addresses replaced.
 Run: python3 -m unittest discover -s supabase/utils/fail2ban/tests
 """
 
+import contextlib
+import io
 import os
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 # The module reads its settings when it is imported; the tests check the
 # defaults, whatever the caller's shell has set.
@@ -306,6 +310,28 @@ class Names(unittest.TestCase):
         out = run("pooler-prod-db", [(9.77, pg(REAL, FAILED))])
         self.assertEqual(
             out, [f"{DAY}09Z pooler-prod-db failed-login ip={REAL} via=db reason=password"]
+        )
+
+
+class Follow(unittest.TestCase):
+    def test_docker_logs_failure_is_reported(self):
+        script = (
+            "import sys; print('Error response from daemon: configured logging driver"
+            " does not support reading'); sys.exit(1)"
+        )
+        real_popen = subprocess.Popen
+
+        def fake_popen(args, **kwargs):
+            return real_popen([sys.executable, "-c", script], **kwargs)
+
+        printed = io.StringIO()
+        with mock.patch.object(authlog.subprocess, "Popen", fake_popen):
+            with contextlib.redirect_stdout(printed):
+                authlog.follow("app-db", "0", {})
+        self.assertIn(
+            "docker logs app-db ended with status 1: Error response from daemon:"
+            " configured logging driver does not support reading",
+            printed.getvalue(),
         )
 
 

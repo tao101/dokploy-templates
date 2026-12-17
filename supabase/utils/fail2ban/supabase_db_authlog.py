@@ -250,6 +250,10 @@ def follow(name, since, last_seen):
     )
     descriptor = process.stdout.fileno()
     pending = b""
+    # Container output always carries a Docker timestamp, so a line without
+    # one is Docker's own message, kept to say why the stream ended.
+    untimed = ""
+    killed = False
     try:
         while True:
             readable, _, _ = select.select([descriptor], [], [], 0.1)
@@ -264,8 +268,11 @@ def follow(name, since, last_seen):
             pending += chunk
             *complete, pending = pending.split(b"\n")
             for raw in complete:
-                parsed = parse_docker_line(raw.decode("utf-8", "replace").rstrip("\r"))
+                line = raw.decode("utf-8", "replace").rstrip("\r")
+                parsed = parse_docker_line(line)
                 if not parsed:
+                    if line:
+                        untimed = re.sub(r"[\x00-\x1f\x7f]", "?", line[:200])
                     continue
                 stamp, iso, text = parsed
                 if stamp <= last_seen.get(name, 0.0):
@@ -278,7 +285,11 @@ def follow(name, since, last_seen):
         collector.flush()
         if process.poll() is None:
             process.kill()
+            killed = True
         process.wait()
+        process.stdout.close()
+    if not killed and process.returncode != 0:
+        print(f"docker logs {name} ended with status {process.returncode}: {untimed}", flush=True)
     print(f"stopped following {name}", flush=True)
 
 
