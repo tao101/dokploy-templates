@@ -112,6 +112,11 @@ configs:
              return f
            end
            local function account(f)
+             for _, n in ipairs({ 'email', 'phone' }) do
+               if f[n] ~= nil and type(f[n]) ~= 'string' then
+                 return kong.response.exit(400, { code = 400, error_code = 'bad_json', msg = 'Invalid field in request body' })
+               end
+             end
              local id = f.email
              if type(id) ~= 'string' or id == '' then id = f.phone end
              if type(id) ~= 'string' or id == '' then return nil end
@@ -1480,7 +1485,7 @@ services:
       SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
       SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "0e3c457d24"
+      SB_KONG_CONFIG_REV: "0e3c457d25"
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       KONG_PROXY_ACCESS_LOG: /dev/stdout combined
