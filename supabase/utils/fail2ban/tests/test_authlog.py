@@ -11,6 +11,7 @@ import io
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -459,6 +460,33 @@ class Follow(unittest.TestCase):
         self.assertEqual(
             records, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"]
         )
+
+    def test_failure_on_a_quiet_open_stream_is_written_before_it_ends(self):
+        # the container stays up and logs nothing more, so the failure must be
+        # written while the stream is still open, not only when it ends
+        failure = f"{DAY}09.770794026Z {pg(REAL, FAILED)}"
+        script = (
+            f"import sys, time; print({failure!r}); sys.stdout.flush(); time.sleep(1)"
+        )
+        real_popen = subprocess.Popen
+
+        def fake_popen(args, **kwargs):
+            return real_popen([sys.executable, "-c", script], **kwargs)
+
+        records = []
+        printed = io.StringIO()
+        with mock.patch.object(authlog.subprocess, "Popen", fake_popen):
+            with mock.patch.object(
+                authlog, "write_record", lambda record: records.append((time.monotonic(), record))
+            ):
+                with contextlib.redirect_stdout(printed):
+                    authlog.follow("app-db", "0", {})
+        ended = time.monotonic()
+        self.assertEqual(
+            [record for _, record in records],
+            [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"],
+        )
+        self.assertLess(records[0][0], ended - 0.5)
 
     def follow_output(self, padding, data):
         # the padding is built in the child: an argument that long is refused
