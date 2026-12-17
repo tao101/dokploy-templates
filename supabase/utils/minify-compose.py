@@ -7,11 +7,14 @@ command is a single process argument, and Linux caps one argument at 131072
 bytes. A stack that goes over the cap fails to deploy with `spawn E2BIG` in the
 Dokploy logs, before any container is touched. Remote servers are not affected.
 
-This script removes comment-only lines, which is always safe:
+This script removes comment-only lines:
   - YAML comments in the compose file itself
-  - comments inside the embedded configs: kong.yml / vector.yml (`#`), shell (`#`,
-    the `#!` line is kept), SQL and Lua (`-- `), TypeScript (`// `)
-It never changes a line that holds anything else.
+  - inside the embedded configs (YAML block scalars), every line that STARTS like
+    a comment: `#` (the `#!` line is kept), `-- ` and `// `
+It does not parse the embedded languages, so it also drops a line of a heredoc
+or multiline string that only looks like a comment. The report prints how many
+embedded lines were dropped; -v lists them, so check them before deploying the
+minified file.
 
 Usage:
   minify-compose.py docker-compose.yml                    # report only

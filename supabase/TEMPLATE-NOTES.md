@@ -21,7 +21,7 @@ The compose embeds every config file (Kong routes, Vector, SQL, the edge runtime
   ```
 
 - Put explanations in this file, not in the compose or the env file.
-- If you customised the compose and it grew past the limit, `utils/minify-compose.py your-compose.yml -o small.yml` removes every comment-only line (YAML comments and comments inside the embedded kong.yml, shell, SQL, Lua and TypeScript) and nothing else. Deploy `small.yml`.
+- If you customised the compose and it grew past the limit, `utils/minify-compose.py your-compose.yml -o small.yml` removes YAML comments and, inside the embedded configs, every line that starts like a comment (`#` except `#!`, `-- `, `// `), which also hits a heredoc or multiline-string line that only looks like one; it prints how many embedded lines it dropped and `-v` lists them, so check them before you deploy `small.yml`.
 
 ## Compose file
 
