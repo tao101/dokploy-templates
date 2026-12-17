@@ -329,7 +329,15 @@ sudo ufw delete allow 3000/tcp
 sudo ufw allow from YOUR_IP to any port 3000 comment "Dokploy dashboard - restricted"
 ```
 
-> **Note:** App-specific firewall rules (e.g., Trigger.dev worker port 8020) are in the app-specific server setup docs, not here.
+**Only 80, 443 and SSH should be reachable from the internet** (plus 3000 until the Dokploy panel has its own domain; restrict or close it afterwards). None of the templates in this repository needs another public port.
+
+> **`ufw` does not filter ports that Docker publishes.** A compose line such as `ports: ["5432:5432"]` makes Docker add its own NAT and forwarding rules, which are evaluated before the `ufw` INPUT rules. `ufw status` can show `5432 DENY` while the port is open to everyone. Three things actually keep a container port private:
+>
+> 1. Do not publish it. Services on the same compose network reach each other by name; the templates publish nothing but what another server has to reach.
+> 2. If another server has to reach it, publish it on a private address only: `"127.0.0.1:5432:5432"` or `"10.0.0.3:5432:5432"`. The templates do this through `DB_BIND_ADDRESS` (Supabase), `DBS_BIND_ADDRESS` (Trigger.dev databases) and `SUPERVISOR_BIND_ADDRESS` (Trigger.dev worker).
+> 3. Add a firewall outside the server (for example a Hetzner Cloud Firewall) that allows 80, 443 and SSH only. It is the one layer Docker cannot bypass.
+>
+> Check from another machine, not from the server itself: `nc -zv -w 3 YOUR_SERVER_IP 5432` must time out. On the server, `docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E '0\.0\.0\.0|\[::\]'` lists every port published on all interfaces; only Traefik's 80/443 (and 3000 for the panel) should appear.
 
 ### Unattended Security Updates
 
@@ -552,6 +560,6 @@ This server is now ready for any Dokploy template. Follow the app-specific guide
 |----------|-------------|-------------------|
 | **Supabase** | [`supabase/DEPLOY-GUIDE.md`](supabase/DEPLOY-GUIDE.md) | None (kernel tuning covered above) |
 | **Trigger.dev Webapp** | [`trigger/DEPLOY-GUIDE.md`](trigger/DEPLOY-GUIDE.md) | None (kernel tuning covered above) |
-| **Trigger.dev Worker** | [`trigger/DEPLOY-GUIDE.md`](trigger/DEPLOY-GUIDE.md) | [`trigger/server-setup-worker.md`](trigger/server-setup-worker.md) (port range + firewall) |
+| **Trigger.dev Worker** | [`trigger/DEPLOY-GUIDE.md`](trigger/DEPLOY-GUIDE.md) | [`trigger/server-setup-worker.md`](trigger/server-setup-worker.md) (port range) |
 
-> **Trigger.dev Worker servers** need additional setup from [`server-setup-worker.md`](trigger/server-setup-worker.md): ephemeral port range expansion (`ip_local_port_range`) and port 8020 firewall rules. Run those after completing this guide.
+> **Trigger.dev Worker servers** need additional setup from [`server-setup-worker.md`](trigger/server-setup-worker.md): ephemeral port range expansion (`ip_local_port_range`). Run it after completing this guide. A worker needs no inbound port besides SSH.
