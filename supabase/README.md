@@ -178,7 +178,7 @@ One global Kong plugin (`pre-function` in `kong_config`) runs on every request.
 
 | Variable | Default | Applies to |
 |----------|---------|------------|
-| `SB_RL_VERIFY_PER_IP_10M` | 30 | `/auth/v1/verify` calls per address in 10 minutes |
+| `SB_RL_VERIFY_PER_IP_10M` | 30 | `/auth/v1/verify` calls per address in 10 minutes (CORS preflights are not counted) |
 | `SB_RL_VERIFY_PER_ACCOUNT_10M` | 10 | Code verifications per email or phone in 10 minutes |
 | `SB_RL_VERIFY_FAILED_GLOBAL_1H` | 300 | Failed token-hash verifications in one hour, whole instance |
 | `SB_RL_SIGNIN_PER_IP_1M` | 150 | `/auth/v1/token` calls per address in one minute (token refresh is not counted) |

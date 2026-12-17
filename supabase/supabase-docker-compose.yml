@@ -115,7 +115,7 @@ configs:
              id = id:gsub(string.char(196, 176), 'i'):gsub(string.char(226, 132, 170), 'k')
              return (id:lower():gsub('[%s%+]', ''))
            end
-           if up == '/verify' then
+           if up == '/verify' and method ~= 'OPTIONS' then
              if ip and count('vi:' .. ip, 600) > num('$$SB_RL_VERIFY_PER_IP_10M', 30) then return deny() end
              local who
              if method == 'POST' then who = account(fields()) end
@@ -1473,7 +1473,7 @@ services:
       SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
       SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "0e3c457d22"
+      SB_KONG_CONFIG_REV: "0e3c457d23"
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       KONG_PROXY_ACCESS_LOG: /dev/stdout combined
