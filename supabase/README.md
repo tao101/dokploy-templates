@@ -562,6 +562,24 @@ Common causes:
 - Check Supavisor logs: `docker compose logs supavisor`
 - Ensure the pooler init script ran successfully (check for `_supavisor` schema in the database)
 
+### Pooler logins fail now and then with `password authentication failed`
+
+This happens on a server with more than one Supabase stack when the pooler looks up its database as `db`: on `dokploy-network` that name answers for every stack's database, so some connections land on another stack's database and are refused there. The templates now give the pooler the unique name `${CONTAINER_PREFIX}-db`.
+
+A stack that was first deployed with an older template also keeps the old name in the pooler's own tenant record, which is written only once. After replacing the compose file and deploying, fix the record and restart the pooler. Replace `<PREFIX>` with your `CONTAINER_PREFIX` value:
+
+```bash
+docker exec -i <PREFIX>-db psql -U supabase_admin -d _supabase \
+  -c "update _supavisor.tenants set db_host = '<PREFIX>-db' where db_host = 'db'"
+docker restart <PREFIX>-pooler
+```
+
+The restart drops open pooled connections; clients reconnect. Check afterwards that this stays at 0:
+
+```bash
+docker logs --since 10m <PREFIX>-pooler 2>&1 | grep -c invalid_password
+```
+
 ### PostgREST schema errors
 
 PostgREST v14 validates schemas on startup. If `PGRST_DB_SCHEMAS` references a schema that doesn't exist, it will fail. Default is `public,graphql_public` which both exist in a standard Supabase setup.

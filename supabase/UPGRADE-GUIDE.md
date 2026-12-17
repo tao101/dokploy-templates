@@ -143,6 +143,16 @@ Watch the deploy log. Three one-shot jobs run and exit `0`:
 
 Then the long-running containers come up. Auth, Storage, Realtime, Logflare and Supavisor log their migrations on first start. Allow 2 to 3 minutes before judging health; the healthchecks have start periods.
 
+**Pooler database host (one time).** The pooler now reaches the database as `<PREFIX>-db` instead of `db`, because on a server with several Supabase stacks the name `db` answers for all of them. The pooler stores the host in its tenant record when it first starts and never updates it, so a stack created from an older template keeps `db` there until you change it:
+
+```bash
+docker exec -i <PREFIX>-db psql -U supabase_admin -d _supabase \
+  -c "update _supavisor.tenants set db_host = '<PREFIX>-db' where db_host = 'db'"
+docker restart <PREFIX>-pooler
+```
+
+`UPDATE 1` means the record was changed; `UPDATE 0` means it was already correct (a new deployment) and the restart is not needed.
+
 ## Step 5: Verify
 
 All 13 long-running containers healthy:
@@ -170,6 +180,13 @@ docker exec <PREFIX>-db psql -U supabase_admin -d postgres -c \
 curl -s https://<your-domain>/rest/v1/rpc/leak_check -H "apikey: <ANON_KEY>" -H "Authorization: Bearer <ANON_KEY>"
 # expect: "not exposed"
 docker exec <PREFIX>-db psql -U supabase_admin -d postgres -c "drop function public.leak_check()"
+```
+
+The pooler reaches its own database (expect `<PREFIX>-db`, then `0`):
+
+```bash
+docker exec -i <PREFIX>-db psql -U supabase_admin -d _supabase -tAc "select db_host from _supavisor.tenants"
+docker logs --since 10m <PREFIX>-pooler 2>&1 | grep -c invalid_password
 ```
 
 Application checks:
@@ -245,4 +262,5 @@ Anything written between the backup and the rollback (new users, uploads) is los
 | Users logged out after step 6 | Expected after rotating `JWT_SECRET`. |
 | Realtime crash-loops with `could not fetch environment variable "METRICS_JWT_SECRET"` | Realtime v2.9x+ requires it. The templates set it; a hand-written compose from before 2026-03 may not. Add `METRICS_JWT_SECRET: ${JWT_SECRET}` to the realtime service. |
 | Deploy fails with `pull access denied for minio/mc` or `minio/minio` (S3/MinIO variants only) | MinIO removed `minio/minio` and `minio/mc` from Docker Hub and Quay in September 2026. Use the maintained fork, `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` and `pgsty/mc:RELEASE.2026-09-16T00-00-00Z`. It reads existing MinIO volumes as-is. |
+| Logins through the pooler fail now and then with `password authentication failed`, and the pooler logs `invalid_password` | More than one Supabase stack on the server and a pooler that still looks up `db`. Replace the compose file, then update the pooler's tenant record and restart it: see the pooler note at the end of step 4. |
 | Vector logs `dns error ... Name does not resolve` or Realtime logs `PromEx ... ETS table` in the first 20 seconds | Boot-time races while Logflare and the Realtime tenant come up. They stop on their own; only investigate if they persist. |
