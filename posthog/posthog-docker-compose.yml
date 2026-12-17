@@ -1340,7 +1340,7 @@ services:
   # Traefik terminates TLS and forwards plain HTTP here.
   # ---------------------------------------------------------------------------
   proxy:
-    image: caddy:2.10-alpine
+    image: caddy:2.11.9-alpine
     container_name: ${CONTAINER_PREFIX}-proxy
     restart: unless-stopped
     expose:
