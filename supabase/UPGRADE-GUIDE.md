@@ -38,8 +38,9 @@ If your deployment was created from, or already upgraded to, the previous versio
 - Email codes and links expire after one hour (`MAILER_OTP_EXP=3600`; GoTrue's own default is 24 hours). Set `MAILER_OTP_EXP` if you need longer.
 - A blank secret now stops the deploy with `required variable ... is missing a value`. If Realtime's key was never in your env (very old deployments had it fixed in the compose), add `REALTIME_DB_ENC_KEY` with the value your running Realtime container uses: `docker exec realtime-dev.<PREFIX>-realtime printenv DB_ENC_KEY`. Do not generate a new one, it decrypts existing tenant settings.
 - HTML or SVG files that you serve to browsers straight from a storage URL no longer run scripts.
+- **The database ports are published on `127.0.0.1` only.** If anything connects to Postgres or the pooler through the server's public address (an app on another server, CI migrations, a BI tool), it stops working when you deploy. Either move those clients to the Docker network, an SSH tunnel or a private network address first ([Database ports](README.md#database-ports)), or add `DB_BIND_ADDRESS=0.0.0.0` to keep the old behaviour until you have, with a firewall in front.
 
-New optional variables (`SB_OWN_EGRESS_IPS`, `SB_RL_*`, `MAILER_OTP_EXP`, `MAILER_OTP_LENGTH`) are in the env templates with their defaults.
+New optional variables (`SB_OWN_EGRESS_IPS`, `SB_RL_*`, `MAILER_OTP_EXP`, `MAILER_OTP_LENGTH`, `DB_BIND_ADDRESS`) are in the env templates with their defaults.
 
 After deploying, check the hardening is live:
 
@@ -185,7 +186,7 @@ Then, in the browser: log into Studio, open an existing table, open **Storage** 
 
 **GraphQL.** Databases that already had `pg_graphql` keep it. Check with `select extname from pg_extension where extname='pg_graphql';`. If it is missing and you use `/graphql/v1`, run `create extension pg_graphql;`.
 
-**Direct database clients** (Prisma migrations, psql) keep working unchanged: same host port, same password. TLS is now available on the direct port, so you can add `?sslmode=require`.
+**Direct database clients** (Prisma migrations, psql) keep the same port and password, but the port is now published on `DB_BIND_ADDRESS` (default `127.0.0.1`), see the note at the top of this guide. TLS is now available on the direct port, so you can add `?sslmode=require`.
 
 ## Step 6: Decide whether to rotate the JWT secret
 

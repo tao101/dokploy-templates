@@ -1874,7 +1874,8 @@ services:
     restart: unless-stopped
     shm_size: ${PG_SHM_SIZE:-8g}
     ports:
-      - ${POSTGRES_DIRECT_PORT:-5435}:${POSTGRES_PORT}
+      # Loopback only by default. README: Database ports.
+      - ${DB_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_DIRECT_PORT:-5435}:${POSTGRES_PORT}
     networks:
       - default
       - dokploy-network
@@ -2124,8 +2125,8 @@ services:
     image: supabase/supavisor:2.10.2
     restart: unless-stopped
     ports:
-      - ${POOLER_SESSION_PORT:-5432}:5432
-      - ${POOLER_PROXY_PORT_TRANSACTION}:6543
+      - ${DB_BIND_ADDRESS:-127.0.0.1}:${POOLER_SESSION_PORT:-5432}:5432
+      - ${DB_BIND_ADDRESS:-127.0.0.1}:${POOLER_PROXY_PORT_TRANSACTION:-6543}:6543
     networks:
       - default
       - dokploy-network

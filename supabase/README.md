@@ -297,11 +297,13 @@ Studio can do anything to the project. It is served through Kong's catch-all rou
 
 | Variable | Standard | Optimized | Description |
 |----------|----------|-----------|-------------|
-| `POOLER_DEFAULT_POOL_SIZE` | `20` | `60` | Backend PG connections per tenant |
-| `POOLER_MAX_CLIENT_CONN` | `100` | `800` | Max client connections |
-| `POOLER_TENANT_ID` | `your-tenant-id` | `baseloop-prod` | Unique tenant identifier |
-| `POOLER_PROXY_PORT_TRANSACTION` | `6544` | `6544` | Transaction mode port |
-| `POSTGRES_DIRECT_PORT` | `5435` | `5435` | Direct DB access (migrations) |
+| `POOLER_DEFAULT_POOL_SIZE` | `20` | `300` | Backend PG connections per tenant |
+| `POOLER_MAX_CLIENT_CONN` | `100` | `2000` | Max client connections |
+| `POOLER_TENANT_ID` | `my-supabase` | `my-supabase` | Unique tenant identifier |
+| `POOLER_SESSION_PORT` | `5434` | `5433` | Session mode host port |
+| `POOLER_PROXY_PORT_TRANSACTION` | `6546` | `6544` | Transaction mode host port |
+| `POSTGRES_DIRECT_PORT` | `48215` | `5435` | Direct DB host port (migrations) |
+| `DB_BIND_ADDRESS` | `127.0.0.1` | `127.0.0.1` | Address the three host ports are published on. See [Database ports](#database-ports). |
 
 ### Logging
 
@@ -347,10 +349,10 @@ Client App (Prisma, Supabase JS, etc.)
   │
   ├─ API requests ──→ Kong (:8000) ──→ auth / rest / storage / realtime / meta / functions
   │
-  ├─ Pooled DB ────→ Supavisor (:6544 transaction mode) ──→ PostgreSQL (:5432)
+  ├─ Pooled DB ────→ Supavisor (:6543 transaction mode) ──→ PostgreSQL (:5432)
   │                  (800 clients → 60 backend connections)
   │
-  └─ Direct DB ────→ PostgreSQL (:5435 mapped to :5432)
+  └─ Direct DB ────→ PostgreSQL (:5432, or the published port through a tunnel)
                      (for migrations only)
 ```
 
@@ -372,9 +374,25 @@ Client App (Prisma, Supabase JS, etc.)
 | `8000` | Kong (HTTP API) | HTTP |
 | `8443` | Kong (HTTPS API) | HTTPS |
 | `3000` | Studio (Dashboard) | HTTP |
-| `5432` | Supavisor (session mode) | PostgreSQL |
-| `6544` | Supavisor (transaction mode) | PostgreSQL |
-| `5435` | PostgreSQL (direct access) | PostgreSQL |
+| `POOLER_SESSION_PORT` | Supavisor (session mode) | PostgreSQL, published on `DB_BIND_ADDRESS` |
+| `POOLER_PROXY_PORT_TRANSACTION` | Supavisor (transaction mode) | PostgreSQL, published on `DB_BIND_ADDRESS` |
+| `POSTGRES_DIRECT_PORT` | PostgreSQL (direct access) | PostgreSQL, published on `DB_BIND_ADDRESS` |
+
+Kong and Studio are not published on the host; Traefik reaches Kong on the Docker network.
+
+### Database ports
+
+The three database ports are published on `DB_BIND_ADDRESS`, which defaults to `127.0.0.1`: reachable from the server itself, not from the network. A Postgres port open to the internet gets password-guessing traffic within minutes, and a host firewall does not help, because Docker publishes ports ahead of `ufw` rules.
+
+How to connect:
+
+| From | Use |
+|------|-----|
+| Another service on the same Dokploy server | The Docker network, no published port: `<prefix>-db:5432` (direct) and `<prefix>-pooler:6543` (transaction mode) or `:5432` (session mode). The service must be on `dokploy-network`. |
+| Your laptop (migrations, psql, a GUI) | An SSH tunnel: `ssh -N -L 5435:127.0.0.1:<POSTGRES_DIRECT_PORT> root@<server>`, then connect to `localhost:5435`. |
+| Another server | Set `DB_BIND_ADDRESS` to this server's private network address (Hetzner private network, WireGuard, Tailscale) and connect to that address. |
+
+Setting `DB_BIND_ADDRESS=0.0.0.0` publishes the ports on every interface. Do that only together with a firewall outside the server (for example a Hetzner Cloud Firewall) that allows the ports from named source addresses only, and connect with `sslmode=require`.
 
 ## Kernel Tuning (Optional)
 
@@ -403,11 +421,11 @@ Quick smoke test:
 # Check all containers are healthy
 docker compose ps
 
-# Verify PostgreSQL version
-psql "postgresql://postgres:YOUR_PASSWORD@SERVER_IP:5435/postgres" -c "SELECT version();"
+# On the server (the ports are bound to 127.0.0.1 by default): PostgreSQL version
+psql "postgresql://postgres:YOUR_PASSWORD@127.0.0.1:POSTGRES_DIRECT_PORT/postgres" -c "SELECT version();"
 
 # Test pooler
-psql "postgresql://postgres.YOUR_TENANT:YOUR_PASSWORD@SERVER_IP:6544/postgres?pgbouncer=true" -c "SELECT 1;"
+psql "postgresql://postgres.YOUR_TENANT:YOUR_PASSWORD@127.0.0.1:POOLER_PROXY_PORT_TRANSACTION/postgres?pgbouncer=true" -c "SELECT 1;"
 ```
 
 ## PostgreSQL 17 Upgrade Notes

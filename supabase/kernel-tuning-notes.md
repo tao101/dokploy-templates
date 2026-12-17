@@ -69,8 +69,10 @@ docker compose -f optimized-supabase-docker-compose.yml --env-file optimized-sup
 
 ### 2. Verify PostgreSQL tuning applied
 
+`DB_HOST` in the commands below is `127.0.0.1` on the server itself (the database ports are bound to loopback by default), `localhost` through an SSH tunnel, or the private address you set as `DB_BIND_ADDRESS`. See "Database ports" in the README.
+
 ```bash
-psql "postgresql://postgres:YOUR_PASSWORD@SERVER_IP:5435/postgres" -c "
+psql "postgresql://postgres:YOUR_PASSWORD@DB_HOST:5435/postgres" -c "
   SELECT name, setting, unit FROM pg_settings
   WHERE name IN (
     'shared_buffers', 'effective_cache_size', 'work_mem',
@@ -89,7 +91,7 @@ psql "postgresql://postgres:YOUR_PASSWORD@SERVER_IP:5435/postgres" -c "
 ### 3. Verify connection usage is within budget
 
 ```bash
-psql "postgresql://postgres:YOUR_PASSWORD@SERVER_IP:5435/postgres" -c "
+psql "postgresql://postgres:YOUR_PASSWORD@DB_HOST:5435/postgres" -c "
   SELECT usename, count(*), state
   FROM pg_stat_activity
   GROUP BY usename, state
@@ -108,13 +110,13 @@ Expected budget (max_connections=500):
 ### 4. Verify Supavisor pooler is accepting connections
 
 ```bash
-psql "postgresql://postgres.baseloop-prod:YOUR_PASSWORD@SERVER_IP:6544/postgres?pgbouncer=true" -c "SELECT 1 AS pooler_ok;"
+psql "postgresql://postgres.baseloop-prod:YOUR_PASSWORD@DB_HOST:6544/postgres?pgbouncer=true" -c "SELECT 1 AS pooler_ok;"
 ```
 
 ### 5. Verify Realtime tenant limits
 
 ```bash
-psql "postgresql://postgres:YOUR_PASSWORD@SERVER_IP:5435/postgres" -c "
+psql "postgresql://postgres:YOUR_PASSWORD@DB_HOST:5435/postgres" -c "
   SELECT external_id, max_concurrent_users, max_events_per_second, max_joins_per_second
   FROM _realtime.tenants;
 "
@@ -135,10 +137,10 @@ WHERE external_id = 'realtime-dev';
 
 ```env
 # Transaction mode pooler (app runtime queries)
-DATABASE_URL="postgresql://postgres.baseloop-prod:YOUR_PASSWORD@SERVER_IP:6544/postgres?pgbouncer=true"
+DATABASE_URL="postgresql://postgres.baseloop-prod:YOUR_PASSWORD@DB_HOST:6544/postgres?pgbouncer=true"
 
 # Direct to DB (migrations only)
-DIRECT_URL="postgresql://postgres:YOUR_PASSWORD@SERVER_IP:5435/postgres"
+DIRECT_URL="postgresql://postgres:YOUR_PASSWORD@DB_HOST:5435/postgres"
 ```
 
 ### 7. Prisma connection strings for Dokploy internal apps

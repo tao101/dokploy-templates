@@ -230,15 +230,17 @@ All 13 long-running containers should show `(healthy)`. The `db-jwt-reset` job l
 
 ### Test direct database access
 
+Run these two on the server: the database ports are bound to `127.0.0.1` by default ([Database ports](README.md#database-ports)). Use the port numbers from your env (`POSTGRES_DIRECT_PORT`, `POOLER_PROXY_PORT_TRANSACTION`).
+
 ```bash
-psql "postgresql://postgres:YOUR_PASSWORD@YOUR_SERVER_IP:5435/postgres" \
+psql "postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5435/postgres" \
   -c "SELECT version();"
 ```
 
 ### Test pooler (Supavisor)
 
 ```bash
-psql "postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@YOUR_SERVER_IP:6544/postgres?pgbouncer=true" \
+psql "postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@127.0.0.1:6544/postgres?pgbouncer=true" \
   -c "SELECT 1 AS pooler_ok;"
 ```
 
@@ -272,12 +274,14 @@ const supabase = createClient(
 
 ### Prisma (External — from outside Dokploy)
 
+The database ports are not reachable from the network by default. `DB_HOST` below is `localhost` through an SSH tunnel, or this server's private network address when you set `DB_BIND_ADDRESS` to it. See [Database ports](README.md#database-ports) before opening them any further.
+
 ```env
 # Transaction mode pooler (runtime queries)
-DATABASE_URL="postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@YOUR_SERVER_IP:6544/postgres?pgbouncer=true"
+DATABASE_URL="postgresql://postgres.YOUR_TENANT_ID:YOUR_PASSWORD@DB_HOST:6544/postgres?pgbouncer=true"
 
 # Direct DB (migrations only)
-DIRECT_URL="postgresql://postgres:YOUR_PASSWORD@YOUR_SERVER_IP:5435/postgres"
+DIRECT_URL="postgresql://postgres:YOUR_PASSWORD@DB_HOST:5435/postgres?sslmode=require"
 ```
 
 ### Prisma (Internal — from another Dokploy service)
