@@ -84,6 +84,13 @@ class Postgres(unittest.TestCase):
         for address in ("10.0.1.51", "172.19.0.1", "192.168.1.5", "127.0.0.1"):
             self.assertEqual(run("app-db", [(9.77, pg(address, FAILED))]), [])
 
+    def test_private_address_is_written_when_enabled(self):
+        with mock.patch.object(authlog, "LOG_PRIVATE", True):
+            out = run("app-db", [(9.77, pg("10.0.1.51", FAILED))])
+        self.assertEqual(
+            out, [f"{DAY}09Z app-db failed-login ip=10.0.1.51 via=db reason=password"]
+        )
+
     def test_hba_rejection_counts(self):
         tail = 'FATAL:  no pg_hba.conf entry for host "8.8.4.4", user "x", database "y", no encryption'
         out = run("app-db", [(9.77, pg(REAL, tail))])
@@ -185,6 +192,18 @@ class Postgres(unittest.TestCase):
     def test_lines_after_burst_max_of_a_run_are_not_counted(self):
         out = run("app-db", self.long_run(10.0))
         self.assertEqual(out, [f"{DAY}10Z app-db failed-login ip={REAL} via=db reason=password"])
+
+    def test_failure_after_burst_max_of_a_quiet_run_is_not_counted(self):
+        # the first BURST_MAX of the run holds no failure, so a failure line
+        # later in the same run may be made up and is never counted
+        lines = []
+        for i in range(500):
+            second = 10.0 + i * 0.001
+            if i * 0.001 < authlog.BURST_MAX:
+                lines.append((second, pg(REAL, "postgres@postgres LOG:  connection received")))
+            else:
+                lines.append((second, pg(REAL, FAILED)))
+        self.assertEqual(run("app-db", lines), [])
 
     def test_run_after_a_pause_is_counted_again(self):
         out = run("app-db", self.long_run(10.0) + [(12.0, pg(REAL, FAILED))])
