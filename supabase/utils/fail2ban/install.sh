@@ -48,6 +48,12 @@ else
   if [ -n "$EXTRA_IGNORE" ]; then
     sed -i "s|^ignoreip = .*|& $EXTRA_IGNORE|" "$JAIL"
   fi
+# At boot, fail2ban restores unexpired bans into DOCKER-USER, which exists only
+# once Docker has started. Ordering matters only at boot, so fail2ban is not
+# restarted for it.
+install -d -m 0755 /etc/systemd/system/fail2ban.service.d
+printf '[Unit]\nAfter=docker.service\n' > /etc/systemd/system/fail2ban.service.d/supabase-db.conf
+chmod 0644 /etc/systemd/system/fail2ban.service.d/supabase-db.conf
 fi
 
 # fail2ban refuses to start a jail whose log file is missing

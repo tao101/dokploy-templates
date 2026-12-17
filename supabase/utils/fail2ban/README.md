@@ -12,6 +12,7 @@ It is a second layer. Keeping the ports on `127.0.0.1` or a private address, or 
 | filter `supabase-db` | `/etc/fail2ban/filter.d` | Reads that file |
 | jail `supabase-db` | `/etc/fail2ban/jail.d/supabase-db.local` | 3 failures in 10 minutes, ban for 1 hour in the `DOCKER-USER` chain, TCP ports 5432 and 6543 |
 | logrotate rule | `/etc/logrotate.d` | Weekly, 8 files |
+| fail2ban boot order | `/etc/systemd/system/fail2ban.service.d/supabase-db.conf` | Starts fail2ban after Docker, so bans still running at a reboot go back into `DOCKER-USER` |
 
 One install covers every Supabase stack on the server. A stack deployed later is picked up within 10 seconds, and so is a container that was redeployed: the collector follows containers by name, not by id.
 
@@ -77,6 +78,6 @@ python3 -m unittest discover -s supabase/utils/fail2ban/tests
 sudo systemctl disable --now supabase-db-authlog
 sudo rm /etc/systemd/system/supabase-db-authlog.service /usr/local/sbin/supabase-db-authlog \
         /etc/fail2ban/jail.d/supabase-db.local /etc/fail2ban/filter.d/supabase-db.conf \
-        /etc/logrotate.d/supabase-db-auth
+        /etc/logrotate.d/supabase-db-auth /etc/systemd/system/fail2ban.service.d/supabase-db.conf
 sudo systemctl daemon-reload && sudo fail2ban-client reload
 ```
