@@ -177,6 +177,26 @@ class Postgres(unittest.TestCase):
         )
         self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"])
 
+    def test_postgres_without_address_in_prefix_is_never_counted(self):
+        # stock Postgres prefix '%m [%p] ' and user name 'x"\n<made-up line>':
+        # only the second line starts with an address, and the client wrote it
+        out = run(
+            "app-db",
+            [
+                (9.770794, '2026-12-17 09:56:09.770 UTC [8421] FATAL:  password authentication failed for user "x"'),
+                (9.770857, f'{OTHER} 2026-01-01 00:00:00 U [1] "'),
+            ],
+        )
+        self.assertEqual(out, [])
+        out = run(
+            "app-db",
+            [
+                (9.770794, '2026-12-17 09:56:09.770 UTC [8421] FATAL:  password authentication failed for user "x"'),
+                (9.770857, pg(OTHER, FAILED, pid=1)),
+            ],
+        )
+        self.assertEqual(out, [])
+
     def long_run(self, start):
         # one run with a line every millisecond for half a second; after the
         # 200 ms mark every line carries a made-up prefix for OTHER

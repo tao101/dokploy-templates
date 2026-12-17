@@ -121,7 +121,8 @@ def db_failure(lines):
     client. The start of the first line of a run that began after a pause
     cannot: it is the prefix the server writes before any client text. A run
     that reports a failed login is therefore counted once, for the first
-    address the server wrote.
+    address the server wrote. When the first line does not start with an
+    address, as with a Postgres that does not log it, nothing is counted.
 
     A client that is already logged in and can make the server log a line
     that ends with the exact failure text still gets a record for its own
@@ -135,10 +136,9 @@ def db_failure(lines):
             break
     if reason is None:
         return None
-    for text in lines:
-        prefix = PG_PREFIX_RE.match(text)
-        if prefix:
-            return prefix.group("ip"), reason
+    prefix = PG_PREFIX_RE.match(lines[0])
+    if prefix:
+        return prefix.group("ip"), reason
     return None
 
 

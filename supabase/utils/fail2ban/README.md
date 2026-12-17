@@ -72,7 +72,7 @@ Failures from private and Docker addresses are not written: they come from other
 - **Only the exact failure messages count.** A failure is recorded when the log line ends with the message in the form Postgres or Supavisor writes it. This keeps a logged-in client from faking a failure inside an error message or a logged statement. The price: a failed login for a role or database whose name contains a double quote is not recorded, and neither is a `pg_hba.conf` rejection whose database name contains a line break. A logged-in client that makes the server log a line ending with the exact failure text gets a record against its own address.
 - **Clock set back.** The collector skips log lines that are not newer than the newest line it has read, so that a reconnect does not count old lines twice. If the server clock is set back, failed logins are not counted until the clock has passed the old time again.
 - **Restarts.** Log lines written while the collector is stopped or restarting are not read.
-- **Other databases are not covered.** The official `postgres` image does not log the client address by default, and MySQL, Redis and ClickHouse are not read at all.
+- **Other databases are not covered.** The official `postgres` image does not log the client address by default, and MySQL, Redis and ClickHouse are not read at all. A container that matches the name pattern but does not log the client address at the start of each entry is followed but never produces a record.
 
 ## Tests
 
