@@ -85,7 +85,7 @@ Update these environment variables in Dokploy, then redeploy:
 SUPABASE_HOST=supabase.yourdomain.com
 API_EXTERNAL_URL=https://supabase.yourdomain.com/auth/v1
 SUPABASE_PUBLIC_URL=https://supabase.yourdomain.com
-ADDITIONAL_REDIRECT_URLS=https://supabase.yourdomain.com/*,https://yourapp.com/*
+ADDITIONAL_REDIRECT_URLS=https://yourapp.com/auth/callback
 ```
 
 Once DNS propagates and the certificate is ready, access Studio at `https://supabase.yourdomain.com` (login with `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`).
@@ -94,7 +94,7 @@ All Supabase APIs are also available through this domain (e.g., `https://supabas
 
 ## Security: Env Vars You Must Change
 
-The `.env` files ship with placeholder secrets. **You must replace all of these before going to production.** Leaving defaults exposes your database and API to anyone.
+The `.env` files ship with blank secrets. **Fill in every one before deploying**: the deploy fails while one of them is blank.
 
 | Variable | What to do |
 |----------|------------|
@@ -102,7 +102,7 @@ The `.env` files ship with placeholder secrets. **You must replace all of these 
 | `JWT_SECRET` | Generate a strong random secret (32+ chars). Used to sign and verify all JWTs. |
 | `ANON_KEY` | Generate a new JWT with `role: anon`, signed with your new `JWT_SECRET`. See [Supabase JWT generator](https://supabase.com/docs/guides/self-hosting/docker#generate-api-keys). |
 | `SERVICE_ROLE_KEY` | Generate a new JWT with `role: service_role`, signed with your new `JWT_SECRET`. **This key bypasses RLS** -- never expose it client-side. |
-| `DASHBOARD_USERNAME` | Change from `supabase` to your own username. |
+| `DASHBOARD_USERNAME` | Your own user name, not `admin` or `supabase`. |
 | `DASHBOARD_PASSWORD` | Generate a strong random password. This protects access to Supabase Studio. |
 | `SECRET_KEY_BASE` | Generate a random 64-char hex string. Used by Supavisor for encryption. |
 | `VAULT_ENC_KEY` | Generate a random 32-char string. Used for Vault encryption. |
@@ -110,18 +110,20 @@ The `.env` files ship with placeholder secrets. **You must replace all of these 
 | `S3_PROTOCOL_ACCESS_KEY_ID` / `S3_PROTOCOL_ACCESS_KEY_SECRET` | Generate random hex strings (`openssl rand -hex 16` / `-hex 32`). Credentials for the S3-compatible endpoint at `/storage/v1/s3`. |
 | `LOGFLARE_PUBLIC_ACCESS_TOKEN` | Generate a random string. Used by Vector to ship logs into Logflare. |
 | `LOGFLARE_PRIVATE_ACCESS_TOKEN` | Generate a random string. Used by Studio for the Logs UI. |
-| `POOLER_TENANT_ID` | Change from `your-tenant-id` to a unique identifier (e.g., `myproject-prod`). |
+| `POOLER_TENANT_ID` | A unique identifier (e.g., `myproject-prod`). |
 | `REALTIME_DB_ENC_KEY` | Generate a random **16-char** hex string. Must be exactly 16 bytes (AES-128). Used by Realtime for encryption. |
 
 **Also update for production:**
 
 | Variable | What to do |
 |----------|------------|
-| `SITE_URL` | Set to your application URL (e.g., `https://myapp.com`). Used for auth redirects. |
-| `ADDITIONAL_REDIRECT_URLS` | Comma-separated list of allowed redirect URLs for auth. |
-| `SMTP_*` | Configure real SMTP credentials. The defaults use a fake mail server that doesn't send real emails. |
+| `SITE_URL` | Your application URL (e.g., `https://myapp.com`), never the Supabase host. Used for auth redirects. |
+| `ADDITIONAL_REDIRECT_URLS` | Comma-separated exact redirect URLs of your app. No Supabase host, no `localhost`, no wildcard hosts. See [Security hardening](#security-hardening). |
+| `SMTP_*` | Your SMTP provider's credentials. Auth mail is not sent until they are set. |
 | `ENABLE_EMAIL_AUTOCONFIRM` | Set to `false` for production (requires email verification). |
 | `DISABLE_SIGNUP` | Set to `true` if you want to restrict new user registration. |
+| `SB_OWN_EGRESS_IPS` | Public egress addresses of your app servers that call Auth. See [Security hardening](#calls-from-your-own-servers-x-forwarded-client-ip). |
+| `MAILER_OTP_LENGTH` | 6 by default. Raise to 8 to 10 once your sign-in screens accept longer codes. |
 
 You can generate random secrets with:
 
@@ -158,6 +160,103 @@ move the secret into [Supabase Vault](https://supabase.com/docs/guides/database/
 `vault.decrypted_secrets` inside a `security definer` function that only
 privileged roles can execute).
 
+## Security hardening
+
+The compose ships with protections that upstream self-hosted Supabase leaves to you. This section says what they do, what they cost, and what stays your job.
+
+### What Kong enforces
+
+One global Kong plugin (`pre-function` in `kong_config`) runs on every request.
+
+**Client address.** Kong works out who is calling and passes it to Auth in `X-Sb-Client-Ip`; a header of that name sent by a client is removed first. `GOTRUE_RATE_LIMIT_HEADER` points GoTrue at it, which is what switches GoTrue's own per-address limits on (without a header GoTrue v2.199 limits nothing by address).
+
+- Traefik overwrites `X-Real-IP` with the peer it saw; Kong trusts that header only from private ranges.
+- `CF-Connecting-IP` is believed only when the peer is in `KONG_TRUSTED_IPS`, which holds the private ranges and Cloudflare's published ranges. A request sent straight to your server cannot pick its own address this way.
+- IPv6 callers are counted per `/64`, since one subscriber owns a whole `/64`.
+
+**Attempt limits on Auth.** Counted in Kong's memory; over the limit the answer is `429` with `error_code: over_request_rate_limit`.
+
+| Variable | Default | Applies to |
+|----------|---------|------------|
+| `SB_RL_VERIFY_PER_IP_10M` | 30 | `/auth/v1/verify` calls per address in 10 minutes |
+| `SB_RL_VERIFY_PER_ACCOUNT_10M` | 10 | Code verifications per email or phone in 10 minutes |
+| `SB_RL_VERIFY_FAILED_GLOBAL_1H` | 300 | Failed token-hash verifications in one hour, whole instance |
+| `SB_RL_SIGNIN_PER_IP_1M` | 150 | `/auth/v1/token` calls per address in one minute (token refresh is not counted) |
+| `SB_RL_PASSWORD_PER_ACCOUNT_10M` | 100 | Password sign-ins per email or phone in 10 minutes |
+| `SB_RL_OTP_PER_ACCOUNT_1H` | 10 | `/otp`, `/recover`, `/resend`, `/magiclink` per email or phone in one hour |
+
+Accounts are compared without case, spaces or `+`. On these endpoints a JSON body that cannot be decoded, or that repeats a field in different letter case, is refused with `400`: it would otherwise slip past the per-account counters.
+
+**Storage responses.** Every `/storage/v1` response gets `X-Content-Type-Options: nosniff`. Unless the content type is passive (`image/*` except `image/svg+xml`, `video/*`, `audio/*`, `font/*`, `application/pdf`, `application/json`), it also gets `Content-Security-Policy: sandbox; script-src 'none'; object-src 'none'; base-uri 'none'`. An uploaded HTML or SVG file opened from your API host can then no longer run script in that origin. SVGs in `<img>` tags still render. Hosting a website out of a storage bucket stops working; serve sites from somewhere else.
+
+### Trade-offs
+
+- **An account can be locked out of code verification for 10 minutes.** Anyone who knows a user's email can use up that user's 10 attempts. That is the price of a 6-digit code not being guessable: at 10 tries per 10 minutes an attacker gets 60 guesses out of 1,000,000 during the hour a code lives.
+- **The global cap can block email links for everyone.** A token hash is derived from the email and the code, so someone who knows an email can compute all possible hashes and try them on `/verify?token_hash=...`, a request that names no account. The only place left to stop this is a cap on failed token-hash verifications for the whole instance. Once it is reached, token-hash verification is refused for everyone until the hour ends, legitimate email links included. The per-address limit means an attacker needs several addresses to get there.
+- **Longer codes are the real fix.** `MAILER_OTP_LENGTH` accepts 6 to 10. At 8 to 10 digits guessing stops being practical and the caps become a backstop. Raise it as soon as your sign-in screens accept longer codes, then raise `SB_RL_VERIFY_FAILED_GLOBAL_1H`. `MAILER_OTP_EXP` (default 3600 seconds) is how long a code or link is valid; do not lengthen it while codes are 6 digits.
+- **Counters are in memory.** They reset when Kong restarts and windows are fixed (a burst across a window boundary can reach twice the limit).
+
+### Calls from your own servers: `x-forwarded-client-ip`
+
+When your app server (SSR, server actions, workers) calls Auth for a user, Kong sees the server's address, and all your users would share one per-address bucket. So:
+
+1. List the public egress addresses of your servers in `SB_OWN_EGRESS_IPS`: IPv4 addresses and IPv6 `/64` prefixes, comma separated, for example `203.0.113.7,2a01:4f8:c014:160e::/64`. Callers on the Docker network count as your own servers without being listed.
+2. Requests from those addresses get **no per-address limit** unless they carry the end user's address in the `x-forwarded-client-ip` header. Send it on every Auth call made on behalf of a user:
+
+   ```ts
+   createClient(url, anonKey, { global: { headers: { 'x-forwarded-client-ip': clientIp } } })
+   ```
+
+3. Take `clientIp` from what your own proxy reports (`CF-Connecting-IP` behind Cloudflare, otherwise the address your reverse proxy sets), never from a value the browser controls.
+
+From any other caller the header is ignored, and it is never forwarded to Auth. Per-account limits apply to your servers like to everyone else.
+
+### Keeping the Cloudflare ranges current
+
+`KONG_TRUSTED_IPS` on the `kong` service is a fixed list: loopback, the private ranges, and the ranges from <https://www.cloudflare.com/ips/>. Cloudflare changes them rarely. When it does, update the list and redeploy. A missing range means callers arriving through it are all counted as one address (limits trip early); a wrong extra range would let that network choose its own address. Do not add anything else to this list, and if you do not use Cloudflare you can cut it down to the private ranges.
+
+### Editing `kong_config`
+
+Compose does not recreate the Kong container when only the embedded config text changes, so an edit can be deployed and silently not applied. Change `SB_KONG_CONFIG_REV` on the `kong` service (any new value) whenever you touch `kong_config` or `kong_entrypoint`.
+
+### Auth settings
+
+| Setting | Default here | Why |
+|---------|--------------|-----|
+| `SITE_URL`, `ADDITIONAL_REDIRECT_URLS` | your app, exact URLs | Auth redirects users, with their tokens, to any URL on this list. Never list the Supabase host itself, `localhost`, or a wildcard host in production: a page an attacker can put on a listed origin (a file in a public bucket, a local port) receives the session. |
+| `ENABLE_PHONE_SIGNUP`, `ENABLE_PHONE_AUTOCONFIRM` | `false` | Phone sign-up without an SMS provider, with autoconfirm, creates confirmed accounts for anyone. Turn on only with a provider configured. |
+| `FUNCTIONS_VERIFY_JWT` | `true` | With `false` every edge function is public. A function that must be called without a JWT (a webhook) needs its own check of a shared secret or signature. |
+| `ENABLE_EMAIL_AUTOCONFIRM` | `false` | Keep it off: with it on, anyone can register an address they do not own. |
+| Secrets | required | The deploy fails when a secret in the env file is blank, instead of starting with an empty password. |
+
+### Storage buckets
+
+- Give every bucket `allowed_mime_types` and a `file_size_limit`. Do not allow `image/svg+xml`, `text/html`, `application/xhtml+xml` or XML types in a public bucket.
+- A public bucket needs no `SELECT` policy on `storage.objects` to serve files by URL. A `SELECT` policy for `anon` on a public bucket lets anyone list every file in it.
+
+### Database grants
+
+Supabase's default privileges give `anon` and `authenticated` `EXECUTE` on every new function in `public`, so a function is callable through `/rest/v1/rpc/` the moment it is created. For each function that is not meant to be called by clients, revoke by name:
+
+```sql
+revoke execute on function public.my_function(uuid) from public, anon, authenticated;
+grant execute on function public.my_function(uuid) to service_role;
+```
+
+List what `anon` can call today:
+
+```sql
+select p.oid::regprocedure
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'execute');
+```
+
+The same goes for tables: row level security on every table in an exposed schema, and no grants to `anon` beyond what the app needs.
+
+### Studio
+
+Studio can do anything to the project. It is served through Kong's catch-all route behind basic-auth (`DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`): use a long random password and a user name that is not `admin` or `supabase`. If you do not need Studio from the internet, remove the `dashboard` service from `kong_config` (and change `SB_KONG_CONFIG_REV`); reach it through an SSH tunnel to the Studio container instead.
+
 ## Configuration Reference
 
 ### Secrets (must change before production)
@@ -181,7 +280,7 @@ privileged roles can execute).
 | `API_EXTERNAL_URL` | `https://supabase.example.com/auth/v1` | Public URL of the Auth service, including `/auth/v1`. Used as the JWT `iss` claim and for OAuth callback URLs. |
 | `SUPABASE_PUBLIC_URL` | `https://supabase.example.com` | Public API / Studio URL |
 | `SITE_URL` | `https://myapp.com` | Your application URL (for auth redirects) |
-| `ADDITIONAL_REDIRECT_URLS` | `https://myapp.com/*` | Comma-separated allowed redirect URLs |
+| `ADDITIONAL_REDIRECT_URLS` | `https://myapp.com/auth/callback` | Comma-separated allowed redirect URLs of your app (exact URLs) |
 
 ### SMTP (required for email auth)
 

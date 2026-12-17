@@ -18,6 +18,45 @@ Expected downtime: 2 to 5 minutes while containers are recreated. User sessions 
 
 ---
 
+## Already on the September 2026 templates? Read this first
+
+If your deployment was created from, or already upgraded to, the previous version of these templates (GoTrue v2.196, Studio 2026.09.07), the steps below still apply (backup, paste compose, deploy, verify), but step 3 has no renames for you. What changes instead:
+
+**Your env file wins over the new defaults.** A default in the compose only applies when the variable is missing from the Dokploy environment. Your environment almost certainly has these lines from the old env template, and they keep their old meaning until you edit them:
+
+| In your env today | New default | Before you change it |
+|-------------------|-------------|----------------------|
+| `FUNCTIONS_VERIFY_JWT=false` | `true` | Every edge function is public while this is `false`. Find the functions that are called without a user JWT (webhooks, cron) and give them their own secret check, then switch. |
+| `ENABLE_PHONE_SIGNUP=true`, `ENABLE_PHONE_AUTOCONFIRM=true` | `false` | Set both to `false` unless you have an SMS provider configured and use phone login. |
+| `ADDITIONAL_REDIRECT_URLS=https://<supabase-host>/*,...` | your app only | Remove the Supabase host and any `localhost` entry; list exact URLs of your app. Make sure your app's `redirectTo` / `emailRedirectTo` values are on the list first, or logins will land on `SITE_URL`. |
+| `SITE_URL=<supabase-host or localhost>` | your app | Point it at your application. |
+
+**New behaviour that applies as soon as you deploy:**
+
+- Kong limits Auth attempts per address and per account, and adds sandbox headers to Storage responses. See [Security hardening](README.md#security-hardening).
+- If your application calls Auth **from its own servers**, set `SB_OWN_EGRESS_IPS` to their public addresses **before** deploying, otherwise all your users share one per-address limit and sign-ins start failing with `429` under load. Then send `x-forwarded-client-ip` from those servers.
+- Email codes and links expire after one hour (`MAILER_OTP_EXP=3600`; GoTrue's own default is 24 hours). Set `MAILER_OTP_EXP` if you need longer.
+- A blank secret now stops the deploy with `required variable ... is missing a value`. If Realtime's key was never in your env (very old deployments had it fixed in the compose), add `REALTIME_DB_ENC_KEY` with the value your running Realtime container uses: `docker exec realtime-dev.<PREFIX>-realtime printenv DB_ENC_KEY`. Do not generate a new one, it decrypts existing tenant settings.
+- HTML or SVG files that you serve to browsers straight from a storage URL no longer run scripts.
+
+New optional variables (`SB_OWN_EGRESS_IPS`, `SB_RL_*`, `MAILER_OTP_EXP`, `MAILER_OTP_LENGTH`) are in the env templates with their defaults.
+
+After deploying, check the hardening is live:
+
+```bash
+# the Kong container must be new (seconds or minutes old)
+docker ps --filter "name=<PREFIX>-kong" --format '{{.Names}}\t{{.Status}}'
+# storage answers carry the headers
+curl -sI https://<your-domain>/storage/v1/object/public/<bucket>/<object> | grep -i -E 'x-content-type-options|content-security-policy'
+# wrong codes for one account: the 11th and 12th are refused with 429
+for i in $(seq 1 12); do curl -s -o /dev/null -w '%{http_code} ' -X POST https://<your-domain>/auth/v1/verify \
+  -H "apikey: <ANON_KEY>" -H 'Content-Type: application/json' -d '{"type":"email","email":"nobody@example.com","token":"000000"}'; done; echo
+```
+
+The last command should print ten `403` (or `400`) answers followed by two `429`. It locks `nobody@example.com` for ten minutes, nothing else.
+
+---
+
 ## Step 1: Preflight (SSH to the server)
 
 Check what is running and which Postgres major version you are on:

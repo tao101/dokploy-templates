@@ -50,6 +50,7 @@ Inside a compose file, `$` must be written `$$` in these blocks. Compose turns i
 
 Routes in order: open auth routes (`/auth/v1/verify`, `/callback`, `/authorize`, JWKS, SAML SSO), secured auth (`/auth/v1/`), the OpenAPI root at `/rest/v1/` (service role only), PostgREST, GraphQL, Realtime (websocket and REST), Storage, Edge Functions, OAuth authorization-server metadata, `pg-meta`, MCP, and the Studio catch-all protected by basic-auth.
 
+- **Global plugin.** The `plugins:` block ahead of the services holds one `pre-function` plugin with an `access` and a `header_filter` script. It derives the client address, caps Auth attempts and adds the Storage response headers; README, "Security hardening" explains it. The Lua is written without double quotes, backslashes or `$` (other than the `$SB_*` placeholders the entrypoint fills in), so it survives Compose interpolation and the entrypoint's substitution unchanged. `KONG_UNTRUSTED_LUA: on` and the `sb_rl` shared dictionary (`KONG_NGINX_HTTP_LUA_SHARED_DICT`) exist for it.
 - `/realtime/v1/api/openapi` and `/realtime/v1/api/tenants` are blocked with `request-termination`.
 - **Storage route.** It has no `key-auth` plugin because S3 protocol requests carry no `apikey` header. The request-transformer translates opaque API keys into asymmetric JWTs and passes existing `Authorization` headers through (user JWTs, AWS SigV4). When a request has neither header (S3 presigned URLs), the Lua expression is `nil`, which Kong renders as an empty header; the `post-function` on the route removes that empty header so Storage's signature check falls through to the query parameters.
 - **Analytics routes** are not defined. Studio and Vector reach Logflare over the Docker network. If you need Logflare from outside, add a service for `http://analytics:4000/` with `key-auth`/`basic-auth` in front of it; do not expose it bare.
@@ -151,16 +152,19 @@ Files are stored on disk (`STORAGE_BACKEND: file`). `GLOBAL_S3_BUCKET` is the di
 
 - **`DATABASE_URL_DIRECT` / `_SESSION` / `_TRANSACTION`** are examples for your application, the compose does not read them. Direct is for migrations (Prisma, Drizzle), DDL and long sessions; session mode is for persistent app connections through Supavisor; transaction mode is for serverless and other short-lived connections. Replace `<POSTGRES_PASSWORD>`, `<POOLER_TENANT_ID>` and `<DB_HOST>`. Never use a Cloudflare-proxied name as `<DB_HOST>`: Cloudflare only proxies HTTP, so use the server address or a "DNS only" record.
 - **`CONTAINER_PREFIX`** is part of every container name, and Supabase uses the names in its own configuration (Vector routes, Realtime tenant). Choose it once.
-- **Secrets.** Generation commands are in [DEPLOY-GUIDE.md](DEPLOY-GUIDE.md), Step 1. `POSTGRES_PASSWORD` must be hex only, because base64 characters break the connection URIs.
+- **Secrets.** Generation commands are in [DEPLOY-GUIDE.md](DEPLOY-GUIDE.md), Step 1. The compose marks them required (`${VAR:?}`), so a blank one stops the deploy. `POSTGRES_PASSWORD` must be hex only, because base64 characters break the connection URIs.
 - **Opaque API keys** (`SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `ANON_KEY_ASYMMETRIC`, `SERVICE_ROLE_KEY_ASYMMETRIC`): optional, see [self-hosted auth keys](https://supabase.com/docs/guides/self-hosting/self-hosted-auth-keys). Leave all four blank to use `ANON_KEY`/`SERVICE_ROLE_KEY` only.
 - **`POOLER_*` timeouts.** `POOLER_CLIENT_IDLE_TIMEOUT` (ms) closes idle client connections; Prisma opens connections on demand, so stale ones only take up client slots. `POOLER_CLIENT_HEARTBEAT_INTERVAL` (s) detects dead connections. `POOLER_POOL_CHECKOUT_TIMEOUT` (ms) fails fast when the pool is exhausted; 10 s covers bursts. `POOLER_DB_POOL_SIZE` is Supavisor's own metadata pool, not the client-facing one.
 - **`POSTGRES_DIRECT_PORT`, `POOLER_SESSION_PORT`, `POOLER_PROXY_PORT_TRANSACTION`** are host ports. Change them when another Postgres or Supavisor on the same host uses them. A high, non-default port for the direct connection keeps mass scanners away, but it is not a security control.
 - **`PGRST_DB_SCHEMAS`.** `storage` is a protected schema and is not exposed through REST (upstream self-hosted v0.7.0).
 - **`API_EXTERNAL_URL`** is the public URL of the Auth service including `/auth/v1`. It is the `iss` claim of issued tokens and the base of OAuth callback URLs (`<API_EXTERNAL_URL>/callback`). Changing it on a running deployment changes the `iss` of new tokens: update clients that validate `iss` at the same time.
+- **`SITE_URL` / `ADDITIONAL_REDIRECT_URLS`**: your application and its exact redirect URLs, comma separated. Mobile deep links go here too (`myapp://auth-callback`). Not the Supabase host, not `localhost`.
+- **`MAILER_OTP_EXP` / `MAILER_OTP_LENGTH`**: lifetime in seconds and length (6 to 10) of email codes.
+- **`SB_OWN_EGRESS_IPS`, `SB_RL_*`**: README, "Security hardening".
 - **`SMTP_*`**: your own provider (SES, Postmark, Mailgun, ...). Auth mail is not sent without it.
 - **`REALTIME_DB_ENC_KEY`** must be exactly 16 characters (AES-128).
 - **`LOGFLARE_PUBLIC_ACCESS_TOKEN`** is used by Vector to ship logs, **`LOGFLARE_PRIVATE_ACCESS_TOKEN`** by Studio to read them. `GOOGLE_PROJECT_ID`/`GOOGLE_PROJECT_NUMBER` belong to Logflare's BigQuery backend; this compose uses the Postgres backend and does not read them.
-- **`OPENAI_API_KEY`** enables the Studio SQL assistant. Leave the placeholder or blank it if you do not use it.
-- **`FUNCTIONS_VERIFY_JWT`** applies to all functions; per-function settings are not supported by the self-hosted edge runtime.
+- **`OPENAI_API_KEY`** enables the Studio SQL assistant. Leave it blank if you do not use it.
+- **`FUNCTIONS_VERIFY_JWT`** applies to all functions; per-function settings are not supported by the self-hosted edge runtime. Keep it `true` and let a function that must be public check its own secret.
 - **`FILE_SIZE_LIMIT`** is the maximum upload size in bytes.
 - **`LOG_MAX_SIZE` / `LOG_MAX_FILE`** set Docker's log rotation for every service.

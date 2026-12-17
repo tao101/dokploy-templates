@@ -37,6 +37,131 @@ configs:
           username: '$$DASHBOARD_USERNAME'
           password: '$$DASHBOARD_PASSWORD'
 
+      plugins:
+      - name: pre-function
+        config:
+          access:
+          - |
+           local dict = ngx.shared.sb_rl
+           local function num(v, d) return tonumber(v) or d end
+           local own = ',' .. '$$SB_OWN_EGRESS_IPS' .. ','
+           local hdr = kong.request.get_header
+           local function bucket(addr)
+             if type(addr) ~= 'string' or #addr > 45 or addr:find('[^%x%.:]') then return nil end
+             local v4 = addr:lower():match('^::ffff:(%d+%.%d+%.%d+%.%d+)')
+             if v4 then return v4 end
+             if not addr:find(':', 1, true) then return addr end
+             local g = {}
+             local head, tail = addr:match('^(.-)::(.*)')
+             if head then
+               for x in head:gmatch('[^:]+') do g[#g + 1] = x end
+               local t = {}
+               for x in tail:gmatch('[^:]+') do t[#t + 1] = x end
+               for _ = 1, 8 - #g - #t do g[#g + 1] = '0' end
+               for _, x in ipairs(t) do g[#g + 1] = x end
+             else
+               for x in addr:gmatch('[^:]+') do g[#g + 1] = x end
+             end
+             for i = 1, 4 do g[i] = string.format('%x', tonumber(g[i] or '0', 16) or 0) end
+             return g[1] .. ':' .. g[2] .. ':' .. g[3] .. ':' .. g[4] .. '::/64'
+           end
+           kong.service.request.clear_header('x-sb-client-ip')
+           local edge = kong.client.get_forwarded_ip()
+           local ip = edge
+           local internal = kong.ip.is_trusted(edge)
+           local cf = hdr('cf-connecting-ip')
+           if type(cf) == 'string' and cf ~= '' and internal then ip = cf; internal = false end
+           ip = bucket(ip)
+           if not ip or internal or own:find(',' .. ip .. ',', 1, true) then
+             local fwd = hdr('x-forwarded-client-ip')
+             ip = type(fwd) == 'string' and bucket(fwd) or nil
+           end
+           kong.service.request.clear_header('x-forwarded-client-ip')
+           if ip then kong.service.request.set_header('x-sb-client-ip', ip) end
+           local svc = kong.router.get_service()
+           if not (svc and type(svc.name) == 'string' and svc.name:sub(1, 7) == 'auth-v1') then return end
+           local up = (ngx.var.upstream_uri or ''):gsub('%?.*', ''):gsub('/+', '/')
+           if #up > 1 and up:sub(-1) == '/' then up = up:sub(1, -2) end
+           local method = kong.request.get_method()
+           local function count(key, window)
+             if not dict then return 0 end
+             return dict:incr(key .. ':' .. math.floor(ngx.now() / window), 1, 0, window + 5) or 0
+           end
+           local function seen(key, window)
+             if not dict then return 0 end
+             return dict:get(key .. ':' .. math.floor(ngx.now() / window)) or 0
+           end
+           local function deny()
+             return kong.response.exit(429, { code = 429, error_code = 'over_request_rate_limit', msg = 'Too many attempts. Try again later.' })
+           end
+           local function fields()
+             local body = kong.request.get_body('application/json')
+             if type(body) ~= 'table' then
+               return kong.response.exit(400, { code = 400, error_code = 'bad_json', msg = 'Could not read the request body as JSON' })
+             end
+             local f = {}
+             for k, v in pairs(body) do
+               if type(k) == 'string' then
+                 local lk = k:lower()
+                 if f[lk] ~= nil then
+                   return kong.response.exit(400, { code = 400, error_code = 'bad_json', msg = 'Duplicate field in request body' })
+                 end
+                 f[lk] = v
+               end
+             end
+             return f
+           end
+           local function account(f)
+             local id = f.email
+             if type(id) ~= 'string' or id == '' then id = f.phone end
+             if type(id) ~= 'string' or id == '' then return nil end
+             id = id:gsub(string.char(196, 176), 'i'):gsub(string.char(226, 132, 170), 'k')
+             return (id:lower():gsub('[%s%+]', ''))
+           end
+           if up == '/verify' then
+             if ip and count('vi:' .. ip, 600) > num('$$SB_RL_VERIFY_PER_IP_10M', 30) then return deny() end
+             local who
+             if method == 'POST' then who = account(fields()) end
+             if who then
+               if count('ve:' .. who, 600) > num('$$SB_RL_VERIFY_PER_ACCOUNT_10M', 10) then return deny() end
+             else
+               if seen('vg', 3600) >= num('$$SB_RL_VERIFY_FAILED_GLOBAL_1H', 300) then return deny() end
+               kong.ctx.plugin.vg = true
+             end
+           elseif up == '/token' and method == 'POST' then
+             local grant = kong.request.get_query_arg('grant_type')
+             if grant ~= 'refresh_token' then
+               if ip and count('pi:' .. ip, 60) > num('$$SB_RL_SIGNIN_PER_IP_1M', 150) then return deny() end
+             end
+             if grant == 'password' then
+               local who = account(fields())
+               if who and count('pe:' .. who, 600) > num('$$SB_RL_PASSWORD_PER_ACCOUNT_10M', 100) then return deny() end
+             end
+           elseif (up == '/otp' or up == '/recover' or up == '/resend' or up == '/magiclink') and method == 'POST' then
+             local who = account(fields())
+             if who and count('oe:' .. who, 3600) > num('$$SB_RL_OTP_PER_ACCOUNT_1H', 10) then return deny() end
+           end
+          header_filter:
+          - |
+           local svc = kong.router.get_service()
+           local name = svc and type(svc.name) == 'string' and svc.name or ''
+           if name:sub(1, 10) == 'storage-v1' then
+             kong.response.set_header('X-Content-Type-Options', 'nosniff')
+             local ct = kong.response.get_header('content-type')
+             ct = type(ct) == 'string' and ct:lower():match('^%s*([^;%s]+)') or ''
+             local passive = ct == 'application/pdf' or ct == 'application/json' or ct:find('^video/') or ct:find('^audio/')
+               or ct:find('^font/') or (ct:find('^image/') and ct ~= 'image/svg+xml')
+             if not passive then
+               kong.response.set_header('Content-Security-Policy', [[sandbox; script-src 'none'; object-src 'none'; base-uri 'none']])
+             end
+           end
+           if not kong.ctx.plugin.vg then return end
+           local loc = kong.response.get_header('location')
+           if kong.response.get_status() >= 400 or (type(loc) == 'string' and loc:find('error=', 1, true)) then
+             local dict = ngx.shared.sb_rl
+             if dict then dict:incr('vg:' .. math.floor(ngx.now() / 3600), 1, 0, 3605) end
+           end
+
       services:
         - name: auth-v1-open
           _comment: 'Auth: /auth/v1/verify* -> http://auth:9999/verify*'
@@ -1263,7 +1388,7 @@ services:
     environment:
       HOSTNAME: "0.0.0.0"
       STUDIO_PG_META_URL: http://meta:8080
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       POSTGRES_HOST: ${POSTGRES_HOST}
       POSTGRES_PORT: ${POSTGRES_PORT}
       POSTGRES_DB: ${POSTGRES_DB}
@@ -1271,7 +1396,7 @@ services:
       # Non-superuser by default. README: Upgrading an existing deployment.
       POSTGRES_USER_READ_WRITE: ${STUDIO_DB_USER:-postgres}
 
-      PG_META_CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
+      PG_META_CRYPTO_KEY: ${PG_META_CRYPTO_KEY:?}
       PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
       PGRST_DB_MAX_ROWS: ${PGRST_DB_MAX_ROWS:-1000}
       PGRST_DB_EXTRA_SEARCH_PATH: ${PGRST_DB_EXTRA_SEARCH_PATH:-public}
@@ -1282,13 +1407,13 @@ services:
 
       SUPABASE_URL: http://kong:8000
       SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
-      SUPABASE_ANON_KEY: ${ANON_KEY}
-      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
-      AUTH_JWT_SECRET: ${JWT_SECRET}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?}
+      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY:?}
+      AUTH_JWT_SECRET: ${JWT_SECRET:?}
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
 
-      LOGFLARE_PRIVATE_ACCESS_TOKEN: ${LOGFLARE_PRIVATE_ACCESS_TOKEN}
+      LOGFLARE_PRIVATE_ACCESS_TOKEN: ${LOGFLARE_PRIVATE_ACCESS_TOKEN:?}
       LOGFLARE_URL: http://analytics:4000
       ENABLED_FEATURES_LOGS_ALL: "true"
 
@@ -1337,7 +1462,21 @@ services:
       KONG_DNS_ORDER: LAST,A,CNAME
       KONG_DNS_NOT_FOUND_TTL: 1
       KONG_DNS_VALID_TTL: 5
-      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,request-termination,ip-restriction,post-function
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,request-termination,ip-restriction,post-function,pre-function
+      # Private ranges + Cloudflare (https://www.cloudflare.com/ips/). README: Security hardening.
+      KONG_TRUSTED_IPS: "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
+      KONG_REAL_IP_HEADER: "X-Real-IP"
+      KONG_UNTRUSTED_LUA: "on"
+      KONG_NGINX_HTTP_LUA_SHARED_DICT: "sb_rl 10m"
+      SB_OWN_EGRESS_IPS: "${SB_OWN_EGRESS_IPS:-}"
+      SB_RL_VERIFY_PER_ACCOUNT_10M: "${SB_RL_VERIFY_PER_ACCOUNT_10M:-10}"
+      SB_RL_VERIFY_FAILED_GLOBAL_1H: "${SB_RL_VERIFY_FAILED_GLOBAL_1H:-300}"
+      SB_RL_VERIFY_PER_IP_10M: "${SB_RL_VERIFY_PER_IP_10M:-30}"
+      SB_RL_PASSWORD_PER_ACCOUNT_10M: "${SB_RL_PASSWORD_PER_ACCOUNT_10M:-100}"
+      SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
+      SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
+      # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
+      SB_KONG_CONFIG_REV: "0e3c457d22"
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       KONG_PROXY_ACCESS_LOG: /dev/stdout combined
@@ -1347,8 +1486,8 @@ services:
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
       ANON_KEY_ASYMMETRIC: ${ANON_KEY_ASYMMETRIC:-}
       SERVICE_ROLE_KEY_ASYMMETRIC: ${SERVICE_ROLE_KEY_ASYMMETRIC:-}
-      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
+      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:?}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?}
     entrypoint: ["/bin/sh", "/usr/local/kong/kong-entrypoint.sh"]
     logging:
       driver: json-file
@@ -1392,6 +1531,10 @@ services:
       GOTRUE_DB_MAX_POOL_SIZE: ${GOTRUE_DB_POOL:-15}
 
       GOTRUE_SITE_URL: ${SITE_URL}
+      # Client address as worked out by Kong; never a header the client can set.
+      GOTRUE_RATE_LIMIT_HEADER: "X-Sb-Client-Ip"
+      GOTRUE_MAILER_OTP_EXP: ${MAILER_OTP_EXP:-3600}
+      GOTRUE_MAILER_OTP_LENGTH: ${MAILER_OTP_LENGTH:-6}
       GOTRUE_URI_ALLOW_LIST: ${ADDITIONAL_REDIRECT_URLS}
       GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP}
 
@@ -1417,8 +1560,8 @@ services:
       GOTRUE_MAILER_URLPATHS_RECOVERY: ${MAILER_URLPATHS_RECOVERY}
       GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: ${MAILER_URLPATHS_EMAIL_CHANGE}
 
-      GOTRUE_EXTERNAL_PHONE_ENABLED: ${ENABLE_PHONE_SIGNUP}
-      GOTRUE_SMS_AUTOCONFIRM: ${ENABLE_PHONE_AUTOCONFIRM}
+      GOTRUE_EXTERNAL_PHONE_ENABLED: ${ENABLE_PHONE_SIGNUP:-false}
+      GOTRUE_SMS_AUTOCONFIRM: ${ENABLE_PHONE_AUTOCONFIRM:-false}
     logging:
       driver: json-file
       options:
@@ -1493,9 +1636,9 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       DB_NAME: ${POSTGRES_DB}
       DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
-      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY}
+      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY:?}
       API_JWT_SECRET: ${JWT_SECRET}
-      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?}
       METRICS_JWT_SECRET: ${JWT_SECRET}
       ERL_AFLAGS: -proto_dist inet_tcp
       GEN_RPC_SOCKET_IP: 127.0.0.1
@@ -1560,8 +1703,8 @@ services:
       REGION: ${REGION:-stub}
       ENABLE_IMAGE_TRANSFORMATION: "true"
       IMGPROXY_URL: http://imgproxy:5001
-      S3_PROTOCOL_ACCESS_KEY_ID: ${S3_PROTOCOL_ACCESS_KEY_ID}
-      S3_PROTOCOL_ACCESS_KEY_SECRET: ${S3_PROTOCOL_ACCESS_KEY_SECRET}
+      S3_PROTOCOL_ACCESS_KEY_ID: ${S3_PROTOCOL_ACCESS_KEY_ID:?}
+      S3_PROTOCOL_ACCESS_KEY_SECRET: ${S3_PROTOCOL_ACCESS_KEY_SECRET:?}
     logging:
       driver: json-file
       options:
@@ -1656,7 +1799,7 @@ services:
       DB_PORT: ${POSTGRES_PORT}
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       DB_SCHEMA: _analytics
-      LOGFLARE_PUBLIC_ACCESS_TOKEN: ${LOGFLARE_PUBLIC_ACCESS_TOKEN}
+      LOGFLARE_PUBLIC_ACCESS_TOKEN: ${LOGFLARE_PUBLIC_ACCESS_TOKEN:?}
       LOGFLARE_PRIVATE_ACCESS_TOKEN: ${LOGFLARE_PRIVATE_ACCESS_TOKEN}
       LOGFLARE_SINGLE_TENANT: true
       LOGFLARE_SUPABASE_MODE: true
@@ -1952,7 +2095,7 @@ services:
       SUPABASE_PUBLISHABLE_KEYS: "{\"default\":\"${SUPABASE_PUBLISHABLE_KEY:-}\"}"
       SUPABASE_SECRET_KEYS: "{\"default\":\"${SUPABASE_SECRET_KEY:-}\"}"
       SUPABASE_DB_URL: postgresql://postgres.${POOLER_TENANT_ID}:${POSTGRES_PASSWORD}@supavisor:6543/${POSTGRES_DB}
-      VERIFY_JWT: "${FUNCTIONS_VERIFY_JWT}"
+      VERIFY_JWT: "${FUNCTIONS_VERIFY_JWT:-true}"
       FUNCTIONS_WORKER_MEMORY_MB: "${FUNCTIONS_WORKER_MEMORY_MB:-512}"
       FUNCTIONS_WORKER_TIMEOUT_MS: "${FUNCTIONS_WORKER_TIMEOUT_MS:-300000}"
     command: ["start", "--main-service", "/home/deno/functions/main", "--policy", "per_worker"]
@@ -2005,7 +2148,7 @@ services:
       DATABASE_URL: ecto://supabase_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/_supabase
       CLUSTER_POSTGRES: true
       SECRET_KEY_BASE: ${SECRET_KEY_BASE}
-      VAULT_ENC_KEY: ${VAULT_ENC_KEY}
+      VAULT_ENC_KEY: ${VAULT_ENC_KEY:?}
       API_JWT_SECRET: ${JWT_SECRET}
       METRICS_JWT_SECRET: ${JWT_SECRET}
       REGION: local
