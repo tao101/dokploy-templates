@@ -260,16 +260,18 @@ def follow(name, since, last_seen):
             readable, _, _ = select.select([descriptor], [], [], 0.1)
             if not readable:
                 collector.flush()
-                if process.poll() is not None:
-                    ended = True
-                    break
                 continue
+            # The stream has ended only when the pipe is closed and empty. A
+            # Docker process that has exited may still have output waiting in
+            # the pipe, so its exit is never taken as the end.
             chunk = os.read(descriptor, 65536)
-            if not chunk:
+            if chunk:
+                pending += chunk
+                *complete, pending = pending.split(b"\n")
+            else:
+                # A last line without a line break is still a whole line.
                 ended = True
-                break
-            pending += chunk
-            *complete, pending = pending.split(b"\n")
+                complete, pending = [pending], b""
             for raw in complete:
                 line = raw.decode("utf-8", "replace").rstrip("\r")
                 parsed = parse_docker_line(line)
@@ -282,6 +284,8 @@ def follow(name, since, last_seen):
                     continue
                 last_seen[name] = stamp
                 collector.feed(stamp, iso, text)
+            if ended:
+                break
             if len(pending) > 1 << 20:
                 pending = b""
     finally:

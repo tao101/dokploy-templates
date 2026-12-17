@@ -334,6 +334,34 @@ class Follow(unittest.TestCase):
             printed.getvalue(),
         )
 
+    def test_output_left_when_docker_logs_exits_is_read(self):
+        # the last lines and the exit come together, so they are still in the
+        # pipe when the process is already gone
+        failure = f"{DAY}09.770794026Z {pg(REAL, FAILED)}"
+        script = (
+            f"import sys; print({failure!r}); print('Error response from daemon: No such"
+            " container: app-db'); sys.exit(1)"
+        )
+        real_popen = subprocess.Popen
+
+        def fake_popen(args, **kwargs):
+            return real_popen([sys.executable, "-c", script], **kwargs)
+
+        records = []
+        printed = io.StringIO()
+        with mock.patch.object(authlog.subprocess, "Popen", fake_popen):
+            with mock.patch.object(authlog, "write_record", records.append):
+                with contextlib.redirect_stdout(printed):
+                    authlog.follow("app-db", "0", {})
+        self.assertEqual(
+            records, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"]
+        )
+        self.assertIn(
+            "docker logs app-db ended with status 1: Error response from daemon:"
+            " No such container: app-db",
+            printed.getvalue(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
