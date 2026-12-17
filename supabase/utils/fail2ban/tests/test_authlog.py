@@ -147,6 +147,13 @@ class Pooler(unittest.TestCase):
             out, [f"{DAY}18Z app-pooler failed-login ip={REAL} via=pooler reason=password"]
         )
 
+    def test_wrong_password_for_a_role_with_a_space(self):
+        message = '[error] ClientHandler: Exchange error: password authentication failed for user "report reader"'
+        out = run("app-pooler", [(18.58, self.line(REAL, message))])
+        self.assertEqual(
+            out, [f"{DAY}18Z app-pooler failed-login ip={REAL} via=pooler reason=password"]
+        )
+
     def test_three_error_lines_of_one_attempt_count_once(self):
         other = "[error] ClientHandler: Auth secrets check error: %Supavisor.Errors.AuthQueryError{}"
         out = run(

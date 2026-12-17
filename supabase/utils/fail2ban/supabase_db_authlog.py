@@ -75,7 +75,7 @@ PG_FAILURE_RE = re.compile(
 # the client, so the last `peer_ip=` in front of them is the real one.
 POOLER_FIXED_RE = re.compile(
     r"^.* peer_ip=(?P<ip>[0-9A-Fa-f:.]+) \[error\] ClientHandler: (?:"
-    r'(?P<password>Exchange error: password authentication failed for user "[^"\s]*")'
+    r'(?P<password>Exchange error: password authentication failed for user "[^"]*")'
     r"|(?P<user>\(EAUTHQUERY\) user not found in the database)"
     r"|(?P<tenant>\(ENOIDENTIFIER\) no tenant identifier provided"
     r" \(external_id or sni_hostname required\))"
