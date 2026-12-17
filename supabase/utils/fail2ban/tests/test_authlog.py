@@ -415,6 +415,37 @@ class Follow(unittest.TestCase):
             records, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"]
         )
 
+    def follow_output(self, padding, data):
+        # the padding is built in the child: an argument that long is refused
+        script = (
+            f"import sys; sys.stdout.buffer.write(b'x' * {padding} + {data!r}); sys.exit(0)"
+        )
+        real_popen = subprocess.Popen
+
+        def fake_popen(args, **kwargs):
+            return real_popen([sys.executable, "-c", script], **kwargs)
+
+        records = []
+        printed = io.StringIO()
+        with mock.patch.object(authlog.subprocess, "Popen", fake_popen):
+            with mock.patch.object(authlog, "write_record", records.append):
+                with contextlib.redirect_stdout(printed):
+                    authlog.follow("app-db", "0", {})
+        return records
+
+    def test_rest_of_an_oversized_line_is_dropped(self):
+        made_up = f"2099-01-01T00:00:00.000000000Z {pg(OTHER, FAILED)}"
+        genuine = f"{DAY}12.000000000Z {pg(REAL, FAILED)}"
+        data = made_up.encode() + b"\n" + genuine.encode() + b"\n"
+        self.assertEqual(
+            self.follow_output((1 << 20) + 100000, data),
+            [f"{DAY}12Z app-db failed-login ip={REAL} via=db reason=password"],
+        )
+
+    def test_oversized_last_line_without_line_break_is_dropped(self):
+        made_up = f"2099-01-01T00:00:00.000000000Z {pg(OTHER, FAILED)}"
+        self.assertEqual(self.follow_output((1 << 20) + 100000, made_up.encode()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

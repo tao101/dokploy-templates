@@ -258,6 +258,9 @@ def follow(name, since, last_seen):
     untimed = ""
     killed = False
     ended = False
+    # Set once an oversized line was cut off: the rest of it, up to its line
+    # break, is client text and may start with a made-up Docker timestamp.
+    discarding = False
     try:
         while True:
             readable, _, _ = select.select([descriptor], [], [], 0.1)
@@ -275,6 +278,9 @@ def follow(name, since, last_seen):
                 # A last line without a line break is still a whole line.
                 ended = True
                 complete, pending = [pending], b""
+            if discarding and complete:
+                complete = complete[1:]
+                discarding = False
             for raw in complete:
                 line = raw.decode("utf-8", "replace").rstrip("\r")
                 parsed = parse_docker_line(line)
@@ -291,6 +297,7 @@ def follow(name, since, last_seen):
                 break
             if len(pending) > 1 << 20:
                 pending = b""
+                discarding = True
     finally:
         collector.flush()
         # The stream can close a moment before Docker has exited, so a stream
