@@ -1,7 +1,9 @@
 [Unit]
 Description=Collect failed Supabase database logins for fail2ban
 After=docker.service
-Requires=docker.service
+# Wants, not Requires: a stop of Docker must not stop the collector, or it
+# would stay down after Docker starts again. It rescans for containers on its own.
+Wants=docker.service
 
 [Service]
 ExecStart=/usr/local/sbin/supabase-db-authlog
