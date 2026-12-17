@@ -1,26 +1,13 @@
-# Production-optimized Supabase for Hetzner (16 vCPU, 64GB RAM, NVMe SSD)
-#
-# Usage:
-#   Start:    docker compose -f optimized-supabase-docker-compose.yml --env-file optimized-supabase.env up -d
-#   Stop:     docker compose -f optimized-supabase-docker-compose.yml --env-file optimized-supabase.env down
-#   Destroy:  docker compose -f optimized-supabase-docker-compose.yml --env-file optimized-supabase.env down -v --remove-orphans
-#
-# Standalone template: all config files are embedded inline via Docker Compose configs.
-# Just paste this compose + env file into Dokploy and deploy — no file mounts needed.
-#
-# Changes from supabase-docker-compose.yml (same images and security fixes,
-# only the sizing defaults differ):
-#   - PostgreSQL defaults tuned for NVMe SSD / 8+ vCPU via env-var driven -c flags
-#   - Realtime defaults scaled for 500+ concurrent users
-#   - shm_size default raised for the larger shared_buffers
-#   - Supavisor BEAM scheduler flags sized for 16 vCPU
-#   - Optional ../files/.env.functions env file for edge function secrets
+# Supabase for Dokploy, sized for a dedicated 16 vCPU / 64 GB / NVMe server.
+# Same images and security settings as supabase-docker-compose.yml; only the sizing
+# defaults differ (Postgres memory/WAL/parallelism, Realtime limits, shm_size, Supavisor
+# schedulers) plus an optional ../files/.env.functions for edge function secrets.
+# Paste this file and optimized-supabase.env into a Dokploy Compose service and deploy.
+# Docs: README.md, DEPLOY-GUIDE.md, UPGRADE-GUIDE.md. Comments live there, not here: Dokploy
+# sends compose + env in one command and fails with "spawn E2BIG" past ~128 KiB (README).
 
 name: supabase
 
-# ═══════════════════════════════════════════════════════════════════
-# Inline config files — embedded so the compose is fully standalone
-# ═══════════════════════════════════════════════════════════════════
 configs:
 
   kong_config:
@@ -28,9 +15,6 @@ configs:
       _format_version: '2.1'
       _transform: true
 
-      ###
-      ### Consumers / Users
-      ###
       consumers:
         - username: DASHBOARD
         - username: anon
@@ -42,28 +26,18 @@ configs:
             - key: $$SUPABASE_SERVICE_KEY
             - key: $$SUPABASE_SECRET_KEY
 
-      ###
-      ### Access Control List
-      ###
       acls:
         - consumer: anon
           group: anon
         - consumer: service_role
           group: admin
 
-      ###
-      ### Dashboard credentials
-      ###
       basicauth_credentials:
         - consumer: DASHBOARD
           username: '$$DASHBOARD_USERNAME'
           password: '$$DASHBOARD_PASSWORD'
 
-      ###
-      ### API Routes
-      ###
       services:
-        ## Open Auth routes
         - name: auth-v1-open
           _comment: 'Auth: /auth/v1/verify* -> http://auth:9999/verify*'
           url: http://auth:9999/verify
@@ -125,7 +99,6 @@ configs:
           plugins:
             - name: cors
 
-        ## Secure Auth routes
         - name: auth-v1
           _comment: 'Auth: /auth/v1/* -> http://auth:9999/*'
           url: http://auth:9999/
@@ -154,7 +127,6 @@ configs:
                   - admin
                   - anon
 
-        ## OpenAPI root - admin only
         - name: rest-v1-openapi
           _comment: 'PostgREST OpenAPI root: /rest/v1/ -> <http://rest:3000/> (admin only). See <https://github.com/orgs/supabase/discussions/42949>'
           url: http://rest:3000/
@@ -181,7 +153,6 @@ configs:
                 allow:
                   - admin
 
-        ## Secure PostgREST routes
         - name: rest-v1
           _comment: 'PostgREST: /rest/v1/* -> http://rest:3000/*'
           url: http://rest:3000/
@@ -210,7 +181,6 @@ configs:
                   - admin
                   - anon
 
-        ## Secure GraphQL routes
         - name: graphql-v1
           _comment: 'PostgREST: /graphql/v1/* -> http://rest:3000/rpc/graphql'
           url: http://rest:3000/rpc/graphql
@@ -240,7 +210,6 @@ configs:
                   - admin
                   - anon
 
-        ## Secure Realtime routes
         - name: realtime-v1-ws
           _comment: 'Realtime: /realtime/v1/* -> ws://realtime:4000/socket/*'
           url: http://realtime-dev.${CONTAINER_PREFIX}-realtime:4000/socket
@@ -270,7 +239,6 @@ configs:
                   - admin
                   - anon
 
-        # Block access to /realtime/v1/api/openapi
         - name: realtime-v1-rest-openapi
           _comment: 'Realtime: /realtime/v1/api/openapi/* -> http://realtime:4000/api/openapi/* (blocked)'
           url: http://realtime-dev.${CONTAINER_PREFIX}-realtime:4000/api/openapi
@@ -286,7 +254,6 @@ configs:
                 status_code: 403
                 message: "Access is forbidden."
 
-        # Block access to /realtime/v1/api/tenants
         - name: realtime-v1-rest-tenants
           _comment: 'Realtime: /realtime/v1/api/tenants/* -> http://realtime:4000/api/tenants/* (blocked)'
           url: http://realtime-dev.${CONTAINER_PREFIX}-realtime:4000/api/tenants
@@ -331,15 +298,6 @@ configs:
                   - admin
                   - anon
 
-        ## Storage API endpoint (with Authorization header transformation).
-        ## No key-auth - S3 protocol requests don't carry an apikey header.
-        ##
-        ## The request-transformer translates opaque API keys to asymmetric JWTs
-        ## and passes through existing Authorization headers (user JWTs, AWS SigV4).
-        ## When no Authorization or apikey header is present (S3 presigned URLs),
-        ## the Lua expression evaluates to nil which Kong renders as empty string.
-        ## The post-function strips this empty header so Storage's S3 signature
-        ## verification falls through to query-parameter parsing.
         - name: storage-v1
           _comment: 'Storage: /storage/v1/* -> http://storage:5000/*'
           url: http://storage:5000/
@@ -367,7 +325,6 @@ configs:
                       kong.service.request.clear_header("authorization")
                     end
 
-        ## Edge Functions routes
         - name: functions-v1
           _comment: 'Edge Functions: /functions/v1/* -> http://functions:9000/*'
           url: http://functions:9000/
@@ -380,7 +337,6 @@ configs:
           plugins:
             - name: cors
 
-        ## OAuth 2.0 Authorization Server Metadata (RFC 8414)
         - name: well-known-oauth
           _comment: 'Auth: /.well-known/oauth-authorization-server -> http://auth:9999/.well-known/oauth-authorization-server'
           url: http://auth:9999/.well-known/oauth-authorization-server
@@ -392,32 +348,6 @@ configs:
           plugins:
             - name: cors
 
-        ## Analytics routes
-        ## Not used - Studio and Vector talk directly to analytics via Docker networking.
-        ## If external access is needed, add routes with key-auth matching Logflare's x-api-key auth.
-        # - name: analytics-v1-api
-        #   _comment: 'Analytics: /analytics/v1/api/endpoints/* -> http://logflare:4000/api/endpoints/*'
-        #   url: http://analytics:4000/api/endpoints
-        #   routes:
-        #     - name: analytics-v1-api
-        #       strip_path: true
-        #       paths:
-        #         - /analytics/v1/api/endpoints/
-        # - name: analytics-v1
-        #   _comment: 'Analytics: /analytics/v1/* -> http://logflare:4000/*'
-        #   url: http://analytics:4000/
-        #   routes:
-        #     - name: dashboard-v1-all
-        #       strip_path: true
-        #       paths:
-        #         - /analytics/v1
-        #   plugins:
-        #     - name: cors
-        #     - name: basic-auth
-        #       config:
-        #         hide_credentials: true
-
-        ## Secure Database routes
         - name: meta
           _comment: 'pg-meta: /pg/* -> http://pg-meta:8080/*'
           url: http://meta:8080/
@@ -436,7 +366,6 @@ configs:
                 allow:
                   - admin
 
-        ## Block access to /api/mcp
         - name: mcp-blocker
           _comment: 'Block direct access to /api/mcp'
           url: http://studio:3000/api/mcp
@@ -451,7 +380,6 @@ configs:
                 status_code: 403
                 message: "Access is forbidden."
 
-        ## MCP endpoint - local access
         - name: mcp
           _comment: 'MCP: /mcp -> http://studio:3000/api/mcp (local access)'
           url: http://studio:3000/api/mcp
@@ -461,24 +389,11 @@ configs:
               paths:
                 - /mcp
           plugins:
-            # Block access to /mcp by default
             - name: request-termination
               config:
                 status_code: 403
                 message: "Access is forbidden."
-            # Enable local access (danger zone!)
-            # 1. Comment out the 'request-termination' section above
-            # 2. Uncomment the entire section below, including 'deny'
-            # 3. Add your local IPs to the 'allow' list
-            #- name: cors
-            #- name: ip-restriction
-            #  config:
-            #    allow:
-            #      - 127.0.0.1
-            #      - ::1
-            #    deny: []
 
-        ## Protected Dashboard - catch all remaining routes
         - name: dashboard
           _comment: 'Studio: /* -> http://studio:3000/*'
           url: http://studio:3000/
@@ -496,35 +411,16 @@ configs:
   kong_entrypoint:
     content: |
       #!/bin/sh
-      # Custom entrypoint for Kong that builds Lua expressions for request-transformer
-      # and performs environment variable substitution in the declarative config.
-
-      # Build Lua expressions for translating opaque API keys to asymmetric JWTs.
-      # When opaque keys are not configured (empty env vars), expressions fall through
-      # to legacy-only behavior - just passing apikey as-is.
-      #
-      # Full expression logic (when opaque keys are configured):
-      #   1. If Authorization header exists and is NOT an sb_ key -> pass through (user session JWT)
-      #   2. If apikey matches secret key -> set service_role asymmetric JWT internal "API key"
-      #   3. If apikey matches publishable key -> set anon asymmetric JWT internal "API key"
-      #   4. Fallback: pass apikey as-is (legacy HS256 JWT)
 
       if [ -n "$$SUPABASE_SECRET_KEY" ] && [ -n "$$SUPABASE_PUBLISHABLE_KEY" ]; then
-          # Opaque keys configured -> full translation expressions
           export LUA_AUTH_EXPR="\$$((headers.authorization ~= nil and headers.authorization:sub(1, 10) ~= 'Bearer sb_' and headers.authorization) or (headers.apikey == '$$SUPABASE_SECRET_KEY' and 'Bearer $$SERVICE_ROLE_KEY_ASYMMETRIC') or (headers.apikey == '$$SUPABASE_PUBLISHABLE_KEY' and 'Bearer $$ANON_KEY_ASYMMETRIC') or headers.apikey)"
 
-          # Realtime WebSocket: reads from query_params.apikey (supabase-js sends apikey
-          # via query string), outputs to x-api-key header which Realtime checks first.
           export LUA_RT_WS_EXPR="\$$((query_params.apikey == '$$SUPABASE_SECRET_KEY' and '$$SERVICE_ROLE_KEY_ASYMMETRIC') or (query_params.apikey == '$$SUPABASE_PUBLISHABLE_KEY' and '$$ANON_KEY_ASYMMETRIC') or query_params.apikey)"
       else
-          # Legacy API keys, not sb_ API keys -> pass apikey through unchanged
           export LUA_AUTH_EXPR="\$$((headers.authorization ~= nil and headers.authorization:sub(1, 10) ~= 'Bearer sb_' and headers.authorization) or headers.apikey)"
           export LUA_RT_WS_EXPR="\$$(query_params.apikey)"
       fi
 
-      # Substitute environment variables in the Kong declarative config.
-      # Uses awk instead of eval/echo to preserve YAML quoting (eval strips double
-      # quotes, breaking "Header: value" patterns that YAML parses as mappings).
       awk '{
         result = ""
         rest = $$0
@@ -540,7 +436,6 @@ configs:
         print result rest
       }' /usr/local/kong/temp.yml > "$$KONG_DECLARATIVE_CONFIG"
 
-      # Remove empty key-auth credentials (unconfigured opaque keys)
       sed -i '/^[[:space:]]*- key:[[:space:]]*$$/d' "$$KONG_DECLARATIVE_CONFIG"
 
       exec /entrypoint.sh kong docker-start
@@ -586,7 +481,6 @@ configs:
             storage: '.appname == "${CONTAINER_PREFIX}-storage"'
             functions: '.appname == "${CONTAINER_PREFIX}-functions"'
             db: '.appname == "${CONTAINER_PREFIX}-db"'
-        # Ignores non nginx errors since they are related with kong booting up
         kong_logs:
           type: remap
           inputs:
@@ -609,7 +503,6 @@ configs:
             if err != null {
               abort
             }
-        # Ignores non nginx errors since they are related with kong booting up
         kong_err:
           type: remap
           inputs:
@@ -633,7 +526,6 @@ configs:
             if err != null {
               abort
             }
-        # Gotrue logs are structured json strings which frontend parses directly. But we keep metadata for consistency.
         auth_logs:
           type: remap
           inputs:
@@ -644,7 +536,6 @@ configs:
                 .metadata.timestamp = parsed.time
                 .metadata = merge!(.metadata, parsed)
             }
-        # PostgREST logs are structured so we separate timestamp from message using regex
         rest_logs:
           type: remap
           inputs:
@@ -656,13 +547,11 @@ configs:
                 .timestamp = parse_timestamp!(value: parsed.time,format: "%d/%b/%Y:%H:%M:%S %z")
                 .metadata.host = .project
             }
-        # Filter out healthcheck logs from Realtime
         realtime_logs_filtered:
           type: filter
           inputs:
             - router.realtime
           condition: '!contains(string!(.event_message), "/health")'
-        # Realtime logs are structured so we parse the severity level using regex (ignore time because it has no date)
         realtime_logs:
           type: remap
           inputs:
@@ -675,14 +564,12 @@ configs:
                 .event_message = parsed.msg
                 .metadata.level = parsed.level
             }
-        # Function logs are unstructured messages on stderr
         functions_logs:
           type: remap
           inputs:
             - router.functions
           source: |-
             .metadata.project_ref = del(.project)
-        # Storage logs may contain json objects so we parse them for completeness
         storage_logs:
           type: remap
           inputs:
@@ -698,7 +585,6 @@ configs:
                 .metadata.context[0].host = parsed.hostname
                 .metadata.context[0].pid = parsed.pid
             }
-        # Postgres logs some messages to stderr which we map to warning severity level
         db_logs:
           type: remap
           inputs:
@@ -772,8 +658,6 @@ configs:
             retry_initial_backoff_secs: 1
             headers:
               x-api-key: $${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
-          # Route directly to analytics like other sinks. Retry handles the startup
-          # race where analytics may not be ready yet when early DB logs arrive.
           uri: 'http://analytics:4000/api/logs?source_name=postgres.logs'
         logflare_functions:
           type: 'http'
@@ -855,22 +739,17 @@ configs:
   db_webhooks_sql:
     content: |
       BEGIN;
-        -- Create pg_net extension
         CREATE EXTENSION IF NOT EXISTS pg_net SCHEMA extensions;
-        -- Create supabase_functions schema
         CREATE SCHEMA supabase_functions AUTHORIZATION supabase_admin;
         GRANT USAGE ON SCHEMA supabase_functions TO postgres, anon, authenticated, service_role;
         ALTER DEFAULT PRIVILEGES IN SCHEMA supabase_functions GRANT ALL ON TABLES TO postgres, anon, authenticated, service_role;
         ALTER DEFAULT PRIVILEGES IN SCHEMA supabase_functions GRANT ALL ON FUNCTIONS TO postgres, anon, authenticated, service_role;
         ALTER DEFAULT PRIVILEGES IN SCHEMA supabase_functions GRANT ALL ON SEQUENCES TO postgres, anon, authenticated, service_role;
-        -- supabase_functions.migrations definition
         CREATE TABLE supabase_functions.migrations (
           version text PRIMARY KEY,
           inserted_at timestamptz NOT NULL DEFAULT NOW()
         );
-        -- Initial supabase_functions migration
         INSERT INTO supabase_functions.migrations (version) VALUES ('initial');
-        -- supabase_functions.hooks definition
         CREATE TABLE supabase_functions.hooks (
           id bigserial PRIMARY KEY,
           hook_table_id integer NOT NULL,
@@ -956,7 +835,6 @@ configs:
             RETURN NEW;
           END
         $$function$$;
-        -- Supabase super admin
         DO
         $$$$
         BEGIN
@@ -978,7 +856,6 @@ configs:
         ALTER table "supabase_functions".hooks OWNER TO supabase_functions_admin;
         ALTER function "supabase_functions".http_request() OWNER TO supabase_functions_admin;
         GRANT supabase_functions_admin TO postgres;
-        -- Remove unused supabase_pg_net_admin role
         DO
         $$$$
         BEGIN
@@ -994,7 +871,6 @@ configs:
           END IF;
         END
         $$$$;
-        -- pg_net grants when extension is already enabled
         DO
         $$$$
         BEGIN
@@ -1016,7 +892,6 @@ configs:
           END IF;
         END
         $$$$;
-        -- Event trigger for pg_net
         CREATE OR REPLACE FUNCTION extensions.grant_pg_net_access()
         RETURNS event_trigger
         LANGUAGE plpgsql
@@ -1065,7 +940,6 @@ configs:
 
   db_roles_sql:
     content: |
-      -- NOTE: change to your own passwords for production environments
       \set pgpass `echo "$$POSTGRES_PASSWORD"`
 
       ALTER USER authenticator WITH PASSWORD :'pgpass';
@@ -1074,11 +948,7 @@ configs:
       ALTER USER supabase_functions_admin WITH PASSWORD :'pgpass';
       ALTER USER supabase_storage_admin WITH PASSWORD :'pgpass';
 
-  # SECURITY: only the (non-secret) JWT expiry is stored as a database setting.
-  # The JWT signing secret used to be written here as app.settings.jwt_secret,
-  # which any database role could read with current_setting() and use to mint
-  # service_role tokens (supabase/supabase#43513, fixed upstream in #45003).
-  # Existing databases are cleaned up by the db-jwt-reset one-shot service below.
+  # Only the JWT expiry is stored in the database, never the signing secret (supabase/supabase#43513).
   db_jwt_sql:
     content: |
       \set jwt_exp `echo "$$JWT_EXP"`
@@ -1109,8 +979,6 @@ configs:
         MissingAuthHeader = 'UNAUTHORIZED_NO_AUTH_HEADER',
       }
 
-      // NOTE:(kallebysantos) We don't check for valid keys but just the bare array parsing,
-      // let this for 'jose' lib verification
       export function parseJwks(raw: string | undefined): jose.JSONWebKeySet | null {
         if (!raw) return null
         try {
@@ -1157,7 +1025,6 @@ configs:
           {
             code,
             message,
-            // DEPRECATED: Retained for backward compatibility.
             msg: message,
           },
           {
@@ -1292,12 +1159,7 @@ configs:
         const memoryLimitMb = parseInt(Deno.env.get('FUNCTIONS_WORKER_MEMORY_MB') || '512')
         const workerTimeoutMs = parseInt(Deno.env.get('FUNCTIONS_WORKER_TIMEOUT_MS') || '300000')
         const noModuleCache = false
-        // Using a common Import Map for all functions 
-        // to use a scope 'deno.json' it must be dinamically resolved base on the 'service_name'
         const importMapPath = `/home/deno/functions/deno.jsonc`
-        // SUPABASE_FUNCTION_SLUG is listed after the container env snapshot so
-        // nothing in it can shadow the value, and it is per-request because only this
-        // worker knows which function the request resolved to.
         const envVarsObj = { ...Deno.env.toObject(), SUPABASE_FUNCTION_SLUG: service_name }
         const envVars = Object.keys(envVarsObj).map((k) => [k, envVarsObj[k]])
 
@@ -1397,7 +1259,6 @@ services:
       analytics:
         condition: service_healthy
     environment:
-      # Listen on all IPv4 interfaces
       HOSTNAME: "0.0.0.0"
       STUDIO_PG_META_URL: http://meta:8080
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -1405,11 +1266,7 @@ services:
       POSTGRES_PORT: ${POSTGRES_PORT}
       POSTGRES_DB: ${POSTGRES_DB}
 
-      # Role Studio uses for SQL. Upstream default is the non-superuser `postgres`.
-      # Existing deployments whose objects were created as supabase_admin must
-      # either reassign ownership (see README "Upgrading an existing deployment")
-      # or set STUDIO_DB_USER=supabase_admin to keep the old behaviour.
-      # See: https://supabase.com/docs/guides/self-hosting/remove-superuser-access
+      # Non-superuser by default. README: Upgrading an existing deployment.
       POSTGRES_USER_READ_WRITE: ${STUDIO_DB_USER:-postgres}
 
       PG_META_CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
@@ -1426,11 +1283,9 @@ services:
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
       AUTH_JWT_SECRET: ${JWT_SECRET}
-      # Optional new-style opaque API keys (sb_publishable_... / sb_secret_...)
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
 
-      # Logs & analytics (Logflare) are bundled in this template
       LOGFLARE_PRIVATE_ACCESS_TOKEN: ${LOGFLARE_PRIVATE_ACCESS_TOKEN}
       LOGFLARE_URL: http://analytics:4000
       ENABLED_FEATURES_LOGS_ALL: "true"
@@ -1451,9 +1306,6 @@ services:
       nofile:
         soft: 65535
         hard: 65535
-    # ports:
-    #   - ${KONG_HTTP_PORT}:8000/tcp
-    #   - ${KONG_HTTPS_PORT}:8443/tcp
     expose:
       - 8000
       - 8443
@@ -1476,9 +1328,8 @@ services:
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
-      # `expressions` is required for the /rest/v1/ OpenAPI root route
+      # expressions is required for the /rest/v1/ OpenAPI root route
       KONG_ROUTER_FLAVOR: expressions
-      # https://github.com/supabase/cli/issues/14
       KONG_DNS_ORDER: LAST,A,CNAME
       KONG_DNS_NOT_FOUND_TTL: 1
       KONG_DNS_VALID_TTL: 5
@@ -1488,17 +1339,12 @@ services:
       KONG_PROXY_ACCESS_LOG: /dev/stdout combined
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
-      # Optional new-style API keys; leave blank to use ANON_KEY/SERVICE_ROLE_KEY only
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
       ANON_KEY_ASYMMETRIC: ${ANON_KEY_ASYMMETRIC:-}
       SERVICE_ROLE_KEY_ASYMMETRIC: ${SERVICE_ROLE_KEY_ASYMMETRIC:-}
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
-    # kong 3.9 runs as non-root (uid 1001) and has no /home/kong, so the template
-    # and the entrypoint live in /usr/local/kong (writable). The entrypoint does
-    # the env substitution with awk (preserves YAML quoting) and builds the Lua
-    # expressions used by the request-transformer plugin.
     entrypoint: ["/bin/sh", "/usr/local/kong/kong-entrypoint.sh"]
     logging:
       driver: json-file
@@ -1525,12 +1371,10 @@ services:
       retries: 3
     depends_on:
       db:
-        # Disable this if you are using an external Postgres database
         condition: service_healthy
       analytics:
         condition: service_healthy
     environment:
-      # the next line seems required if you want to be able to send mails from the supabase GUI
       GOTRUE_MAILER_EXTERNAL_HOSTS: kong,${SUPABASE_HOST}
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -1549,18 +1393,12 @@ services:
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
       GOTRUE_JWT_EXP: ${JWT_EXPIRY}
       GOTRUE_JWT_SECRET: ${JWT_SECRET}
-      # `iss` claim of issued tokens; API_EXTERNAL_URL should end with /auth/v1
       GOTRUE_JWT_ISSUER: ${API_EXTERNAL_URL}
 
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
       GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM}
 
-      # Uncomment to bypass nonce check in ID Token flow. Commonly set to true when using Google Sign In on mobile.
-      # GOTRUE_EXTERNAL_SKIP_NONCE_CHECK: true
-
-      # GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED: true
-      # GOTRUE_SMTP_MAX_FREQUENCY: 1s
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL}
       GOTRUE_SMTP_HOST: ${SMTP_HOST}
       GOTRUE_SMTP_PORT: ${SMTP_PORT}
@@ -1586,7 +1424,6 @@ services:
     restart: unless-stopped
     depends_on:
       db:
-        # Disable this if you are using an external Postgres database
         condition: service_healthy
       analytics:
         condition: service_healthy
@@ -1605,9 +1442,7 @@ services:
       PGRST_ADMIN_SERVER_HOST: localhost
       PGRST_JWT_SECRET: ${JWT_SECRET}
       PGRST_DB_USE_LEGACY_GUCS: "false"
-      # SECURITY: PGRST_APP_SETTINGS_JWT_SECRET is intentionally NOT set. It made
-      # PostgREST run `SET LOCAL app.settings.jwt_secret` on every request, which
-      # exposed the signing secret to any SQL function (supabase/supabase#43513).
+      # PGRST_APP_SETTINGS_JWT_SECRET is intentionally not set (supabase/supabase#43513).
       PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY}
       PGRST_DB_POOL: ${PGRST_DB_POOL:-15}
       PGRST_DB_POOL_ACQUISITION_TIMEOUT: ${PGRST_DB_POOL_TIMEOUT:-10}
@@ -1619,13 +1454,12 @@ services:
         max-file: ${LOG_MAX_FILE:-3}
 
   realtime:
-    # This container name looks inconsistent but is correct because realtime constructs tenant id by parsing the subdomain
+    # Realtime derives the tenant id from this name: keep the realtime-dev. prefix.
     container_name: realtime-dev.${CONTAINER_PREFIX}-realtime
     image: supabase/realtime:v2.134.10
     restart: unless-stopped
     depends_on:
       db:
-        # Disable this if you are using an external Postgres database
         condition: service_healthy
       analytics:
         condition: service_healthy
@@ -1657,7 +1491,6 @@ services:
       APP_NAME: realtime
       SEED_SELF_HOST: "true"
       RUN_JANITOR: "true"
-      # Realtime scaling
       TENANT_MAX_CONCURRENT_USERS: ${RT_MAX_CONCURRENT_USERS:-1000}
       TENANT_MAX_EVENTS_PER_SECOND: ${RT_MAX_EVENTS_PER_SECOND:-2500}
       TENANT_MAX_JOINS_PER_SECOND: ${RT_MAX_JOINS_PER_SECOND:-500}
@@ -1669,7 +1502,6 @@ services:
         max-size: ${LOG_MAX_SIZE:-10m}
         max-file: ${LOG_MAX_FILE:-3}
 
-  # To use S3 backed storage: docker compose -f docker-compose.yml -f docker-compose.s3.yml up
   storage:
     container_name: ${CONTAINER_PREFIX}-storage
     image: supabase/storage-api:v1.74.0
@@ -1692,7 +1524,6 @@ services:
       start_period: 10s
     depends_on:
       db:
-        # Disable this if you are using an external Postgres database
         condition: service_healthy
       rest:
         condition: service_started
@@ -1709,14 +1540,11 @@ services:
       FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-52428800}
       STORAGE_BACKEND: file
       FILE_STORAGE_BACKEND_PATH: /var/lib/storage
-      # Bucket name when using an S3 backend, directory name when using 'file'
       GLOBAL_S3_BUCKET: ${GLOBAL_S3_BUCKET:-stub}
       TENANT_ID: ${STORAGE_TENANT_ID:-stub}
-      # TODO: https://github.com/supabase/storage-api/issues/55
       REGION: ${REGION:-stub}
       ENABLE_IMAGE_TRANSFORMATION: "true"
       IMGPROXY_URL: http://imgproxy:5001
-      # Credentials for the S3-compatible endpoint at /storage/v1/s3
       S3_PROTOCOL_ACCESS_KEY_ID: ${S3_PROTOCOL_ACCESS_KEY_ID}
       S3_PROTOCOL_ACCESS_KEY_SECRET: ${S3_PROTOCOL_ACCESS_KEY_SECRET}
     logging:
@@ -1759,7 +1587,6 @@ services:
     restart: unless-stopped
     depends_on:
       db:
-        # Disable this if you are using an external Postgres database
         condition: service_healthy
       analytics:
         condition: service_healthy
@@ -1768,7 +1595,6 @@ services:
       PG_META_DB_HOST: ${POSTGRES_HOST}
       PG_META_DB_PORT: ${POSTGRES_PORT}
       PG_META_DB_NAME: ${POSTGRES_DB}
-      # See POSTGRES_USER_READ_WRITE on the studio service
       PG_META_DB_USER: ${STUDIO_DB_USER:-postgres}
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
@@ -1782,8 +1608,6 @@ services:
     container_name: ${CONTAINER_PREFIX}-analytics
     image: supabase/logflare:1.50.10
     restart: unless-stopped
-    # ports:
-    #   - 4000:4000
     expose:
       - 4000
     healthcheck:
@@ -1798,7 +1622,6 @@ services:
       start_period: 30s
     depends_on:
       db:
-        # Disable this if you are using an external Postgres database
         condition: service_healthy
     environment:
       LOGFLARE_NODE_HOST: 127.0.0.1
@@ -1813,7 +1636,6 @@ services:
       LOGFLARE_SINGLE_TENANT: true
       LOGFLARE_SUPABASE_MODE: true
 
-      # Comment variables to use Big Query backend for analytics
       POSTGRES_BACKEND_URL: postgresql://supabase_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/_supabase
       POSTGRES_BACKEND_SCHEMA: _analytics
       LOGFLARE_FEATURE_FLAG_OVERRIDE: multibackend=true
@@ -1823,9 +1645,7 @@ services:
         max-size: ${LOG_MAX_SIZE:-10m}
         max-file: ${LOG_MAX_FILE:-3}
 
-  # One-shot init: copies image default config files to the bind mount on first deploy.
-  # Required because bind mounts hide the image's /etc/postgresql-custom/ files
-  # (unlike named volumes which auto-copy on first use).
+  # First deploy only: copies the image's default Postgres config into the bind mount.
   db-init:
     container_name: ${CONTAINER_PREFIX}-db-init
     image: supabase/postgres:17.6.1.136
@@ -1845,11 +1665,6 @@ services:
         else
           echo "Config directory already populated, skipping."
         fi
-        # Generate a self-signed TLS cert so Postgres can serve ssl=on connections.
-        # Persisted in the config bind mount; clients connect with sslmode=require.
-        # NOTE: the supabase/postgres image is Nix-based — openssl is NOT on PATH,
-        # it lives under /nix/store/*openssl*-bin/. Resolve it dynamically so this
-        # survives image version bumps (the store hash changes per version).
         if [ ! -f /mnt/db-config/server.crt ] || [ ! -f /mnt/db-config/server.key ]; then
           echo "Generating self-signed TLS cert for Postgres..."
           OPENSSL="$$(ls /nix/store/*openssl*-bin/bin/openssl 2>/dev/null | head -1)"
@@ -1869,7 +1684,7 @@ services:
           echo "TLS cert already present, skipping."
         fi
 
-  # Comment out everything below this point if you are using an external Postgres database
+  # External Postgres: remove db, db-init, db-jwt-reset and every depends_on entry that names db.
   db:
     container_name: ${CONTAINER_PREFIX}-db
     image: supabase/postgres:17.6.1.136
@@ -1896,9 +1711,7 @@ services:
       - source: db_pooler_sql
         target: /docker-entrypoint-initdb.d/migrations/99-pooler.sql
     volumes:
-      # PGDATA directory is persisted between restarts
       - ../files/volumes/db/data:/var/lib/postgresql/data:Z
-      # Persist pgsodium decryption key between restarts (bind mount, not named volume)
       - ../files/volumes/db/config:/etc/postgresql-custom:Z
     healthcheck:
       test:
@@ -1933,7 +1746,6 @@ services:
         "config_file=/etc/postgresql/postgresql.conf",
         "-c",
         "log_min_messages=fatal",
-        # ── Memory ──
         "-c",
         "shared_buffers=${PG_SHARED_BUFFERS:-8GB}",
         "-c",
@@ -1944,7 +1756,6 @@ services:
         "maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-1536MB}",
         "-c",
         "autovacuum_work_mem=${PG_AUTOVACUUM_WORK_MEM:-256MB}",
-        # ── WAL & Checkpoints ──
         "-c",
         "wal_buffers=${PG_WAL_BUFFERS:-16MB}",
         "-c",
@@ -1953,17 +1764,14 @@ services:
         "min_wal_size=${PG_MIN_WAL_SIZE:-2GB}",
         "-c",
         "max_wal_size=${PG_MAX_WAL_SIZE:-8GB}",
-        # ── NVMe SSD Optimization ──
         "-c",
         "random_page_cost=${PG_RANDOM_PAGE_COST:-1.1}",
         "-c",
         "effective_io_concurrency=${PG_EFFECTIVE_IO_CONCURRENCY:-200}",
         "-c",
         "maintenance_io_concurrency=${PG_MAINTENANCE_IO_CONCURRENCY:-200}",
-        # ── Connections ──
         "-c",
         "max_connections=${PG_MAX_CONNECTIONS:-200}",
-        # ── Parallelism (tuned for 8 vCPU) ──
         "-c",
         "max_worker_processes=${PG_MAX_WORKER_PROCESSES:-8}",
         "-c",
@@ -1972,12 +1780,10 @@ services:
         "max_parallel_workers_per_gather=${PG_MAX_PARALLEL_WORKERS_PER_GATHER:-4}",
         "-c",
         "max_parallel_maintenance_workers=${PG_MAX_PARALLEL_MAINTENANCE_WORKERS:-4}",
-        # ── Misc ──
         "-c",
         "huge_pages=${PG_HUGE_PAGES:-try}",
         "-c",
         "default_statistics_target=${PG_DEFAULT_STATISTICS_TARGET:-100}",
-        # ── TLS / SSL (self-signed cert generated by db-init; clients use sslmode=require) ──
         "-c",
         "ssl=on",
         "-c",
@@ -1991,10 +1797,7 @@ services:
         max-size: ${LOG_MAX_SIZE:-10m}
         max-file: ${LOG_MAX_FILE:-3}
 
-  # One-shot migration: databases initialised by older versions of this template
-  # have the JWT signing secret stored as the database setting
-  # app.settings.jwt_secret, readable by every role (supabase/supabase#43513).
-  # This removes it. Safe to run on every deploy — a no-op once it is gone.
+  # Removes the JWT secret that older versions of this template stored as a database setting.
   db-jwt-reset:
     container_name: ${CONTAINER_PREFIX}-db-jwt-reset
     image: supabase/postgres:17.6.1.136
@@ -2005,7 +1808,6 @@ services:
     environment:
       PGHOST: ${POSTGRES_HOST}
       PGPORT: ${POSTGRES_PORT}
-      # supabase_admin is the image superuser; `postgres` may not reset custom GUCs
       PGUSER: supabase_admin
       PGPASSWORD: ${POSTGRES_PASSWORD}
       PGDATABASE: ${POSTGRES_DB}
@@ -2061,9 +1863,7 @@ services:
         max-size: ${LOG_MAX_SIZE:-10m}
         max-file: ${LOG_MAX_FILE:-3}
 
-  # One-shot init: seeds the edge functions bind mount on first deploy with the
-  # upstream main worker (JWT verification, hybrid HS256/ES256), the shared
-  # deno.jsonc import map and a hello example. Existing files are never touched.
+  # First deploy only: seeds the functions folder (main worker, import map, hello). Never overwrites.
   functions-init:
     container_name: ${CONTAINER_PREFIX}-functions-init
     image: alpine:3.19
@@ -2115,14 +1915,11 @@ services:
       timeout: 5s
       retries: 3
     environment:
-      # Legacy symmetric HS256 key
       JWT_SECRET: ${JWT_SECRET}
       SUPABASE_URL: http://kong:8000
       SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
-      # Legacy API keys (HS256-signed JWTs)
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
-      # New opaque API keys (optional)
       SUPABASE_PUBLISHABLE_KEYS: "{\"default\":\"${SUPABASE_PUBLISHABLE_KEY:-}\"}"
       SUPABASE_SECRET_KEYS: "{\"default\":\"${SUPABASE_SECRET_KEY:-}\"}"
       SUPABASE_DB_URL: postgresql://postgres.${POOLER_TENANT_ID}:${POSTGRES_PASSWORD}@supavisor:6543/${POSTGRES_DB}
@@ -2136,7 +1933,6 @@ services:
         max-size: ${LOG_MAX_SIZE:-10m}
         max-file: ${LOG_MAX_FILE:-3}
 
-  # Update the DATABASE_URL if you are using an external Postgres database
   supavisor:
     container_name: ${CONTAINER_PREFIX}-pooler
     image: supabase/supavisor:2.9.12
@@ -2208,7 +2004,6 @@ services:
         max-file: ${LOG_MAX_FILE:-3}
 
 volumes:
-  # Deno module cache for edge functions (avoids re-downloading dependencies)
   deno-cache:
 
 networks:

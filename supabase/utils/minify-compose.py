@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Shrink a Supabase compose file and check it against Dokploy's deploy size limit.
+
+Dokploy writes the compose file and the env file with one shell command that
+carries both as base64. On the server that runs the Dokploy panel itself, that
+command is a single process argument, and Linux caps one argument at 131072
+bytes. A stack that goes over the cap fails to deploy with `spawn E2BIG` in the
+Dokploy logs, before any container is touched. Remote servers are not affected.
+
+This script removes comment-only lines, which is always safe:
+  - YAML comments in the compose file itself
+  - comments inside the embedded configs: kong.yml / vector.yml (`#`), shell (`#`,
+    the `#!` line is kept), SQL and Lua (`-- `), TypeScript (`// `)
+It never changes a line that holds anything else.
+
+Usage:
+  minify-compose.py docker-compose.yml                    # report only
+  minify-compose.py docker-compose.yml -o small.yml       # write the result
+  minify-compose.py docker-compose.yml --env stack.env    # include the env in the size check
+  minify-compose.py docker-compose.yml -v                 # list dropped embedded lines
+Exit code 1 when compose + env (after minifying) are over the limit.
+"""
+import argparse
+import base64
+import re
+import sys
+
+LIMIT = 131072          # MAX_ARG_STRLEN on Linux
+MARGIN = 4096           # the rest of Dokploy's command (paths, docker compose call)
+BLOCK_SCALAR = re.compile(r'(:|^\s*-)\s*[|>][-+0-9]*\s*$')
+
+
+def minify(text):
+    """Return (minified text, comment lines dropped from inside block scalars)."""
+    out, dropped = [], []
+    in_block, block_indent = False, 0
+    for line in text.split('\n'):
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if in_block:
+            if stripped and indent <= block_indent:
+                in_block = False
+            else:
+                is_comment = (
+                    (stripped.startswith('#') and not stripped.startswith('#!'))
+                    or stripped.startswith('-- ') or stripped == '--'
+                    or stripped.startswith('// ')
+                )
+                if is_comment:
+                    dropped.append(stripped)
+                else:
+                    out.append(line)
+                continue
+        if stripped.startswith('#'):
+            continue
+        if BLOCK_SCALAR.search(line):
+            in_block, block_indent = True, indent
+        out.append(line)
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(out)), dropped
+
+
+def b64len(text):
+    return len(base64.b64encode(text.encode()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('compose')
+    parser.add_argument('-o', '--output', help='write the minified compose here')
+    parser.add_argument('--env', help='env file deployed with the compose (counts toward the limit)')
+    parser.add_argument('-v', '--verbose', action='store_true', help='list comment lines dropped from embedded configs')
+    args = parser.parse_args()
+
+    with open(args.compose) as handle:
+        original = handle.read()
+    small, dropped = minify(original)
+    env = ''
+    if args.env:
+        with open(args.env) as handle:
+            env = handle.read()
+    if args.verbose:
+        for line in dropped:
+            print('  drop:', line[:120])
+    if args.output:
+        with open(args.output, 'w') as handle:
+            handle.write(small)
+
+    before = b64len(original) + b64len(env)
+    after = b64len(small) + b64len(env)
+    print(f'compose: {len(original)} -> {len(small)} bytes ({len(dropped)} comment lines dropped from embedded configs)')
+    print(f'base64(compose) + base64(env): {before} as is, {after} minified; limit {LIMIT}, keep under {LIMIT - MARGIN}')
+    if after > LIMIT - MARGIN:
+        print('Too large even when minified: shorten the env file comments or move config out of the compose.')
+        return 1
+    if before > LIMIT - MARGIN:
+        print('Over the limit as is: deploy the minified file.' if args.output else 'Over the limit as is: rerun with -o to write the minified file.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

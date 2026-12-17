@@ -11,6 +11,8 @@ Standalone Docker Compose templates for deploying Supabase on [Dokploy](https://
 | `optimized-supabase-docker-compose.yml` | Production-optimized for Hetzner CCX33 (8 vCPU, 32GB RAM, NVMe SSD). Adds PostgreSQL tuning, `shm_size`, Docker log rotation, explicit service pool sizes. |
 | `optimized-supabase.env` | Environment variables for the optimized deployment. Includes PG tuning params, Supavisor pool sizing for 2000 connections, Realtime scaling, and service connection budgets. |
 | `kernel-tuning-notes.md` | Optional host-level kernel tuning (sysctl, hugepages, swap). Includes a full post-deployment verification checklist. |
+| `TEMPLATE-NOTES.md` | What each part of the compose and env files does. The files themselves carry almost no comments, see [Deploy size limit](#deploy-size-limit-spawn-e2big). |
+| `utils/minify-compose.py` | Checks a compose + env pair against Dokploy's deploy size limit and strips comments from a customised compose. |
 | `UPGRADE-GUIDE.md` | Step-by-step in-place upgrade of an existing deployment, including the JWT-secret-in-database fix, backups, verification and rollback. |
 
 **Which variant to use:**
@@ -393,6 +395,22 @@ END $$;
 
 Custom schemas need the same treatment by hand. Verify with `select current_user;`
 in the Studio SQL editor, which should return `postgres`.
+
+## Deploy size limit (`spawn E2BIG`)
+
+Dokploy sends the compose file and the env file to the server in one command, base64-encoded. On the server that runs the Dokploy panel itself, that command is a single process argument and Linux caps it at 131072 bytes. Past that, the deployment fails with `spawn E2BIG` in the Dokploy log before any container is touched. Remote servers are not affected.
+
+This compose embeds all of its config files, so it is close to the limit by nature. That is why the compose and env files have almost no comments (they are in [`TEMPLATE-NOTES.md`](TEMPLATE-NOTES.md)). Keep `base64(compose) + base64(env)` under 118000 bytes:
+
+```bash
+# report the size of a compose + env pair
+python3 utils/minify-compose.py supabase-docker-compose.yml --env supabase.env
+
+# strip comment-only lines from a compose you customised
+python3 utils/minify-compose.py my-compose.yml --env my.env -o my-compose.min.yml
+```
+
+The script only removes comment lines (YAML, and the comments inside the embedded kong.yml, shell, SQL, Lua and TypeScript). Long env values count too: keep notes out of the env editor.
 
 ## Troubleshooting
 
