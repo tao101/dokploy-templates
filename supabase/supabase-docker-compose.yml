@@ -167,7 +167,7 @@ configs:
            end
            if not kong.ctx.plugin.vg then return end
            local loc = kong.response.get_header('location')
-           if kong.response.get_status() >= 400 or (type(loc) == 'string' and loc:find('error=', 1, true)) then
+           if kong.response.get_status() >= 400 or (type(loc) == 'string' and loc:find('[?&#]error=')) then
              local dict = ngx.shared.sb_rl
              if dict then dict:incr('vg:' .. math.floor(ngx.now() / 3600), 1, 0, 3605) end
            end
@@ -1486,7 +1486,7 @@ services:
       SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
       SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "0e3c457d28"
+      SB_KONG_CONFIG_REV: "0e3c457d29"
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 1m
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
