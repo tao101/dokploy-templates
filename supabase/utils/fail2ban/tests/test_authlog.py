@@ -10,6 +10,11 @@ import os
 import sys
 import unittest
 
+# The module reads its settings when it is imported; the tests check the
+# defaults, whatever the caller's shell has set.
+for _key in [key for key in os.environ if key.startswith("AUTHLOG_")]:
+    del os.environ[_key]
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import supabase_db_authlog as authlog  # noqa: E402
 
