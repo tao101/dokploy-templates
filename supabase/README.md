@@ -200,7 +200,7 @@ Accounts are compared without case, spaces or `+`. On these endpoints a JSON bod
 
 When your app server (SSR, server actions, workers) calls Auth for a user, Kong sees the server's address, and all your users would share one per-address bucket. So:
 
-1. List the public egress addresses of your servers in `SB_OWN_EGRESS_IPS`: IPv4 addresses and IPv6 `/64` prefixes, comma separated, for example `203.0.113.7,2a01:4f8:c014:160e::/64`. Callers on the Docker network count as your own servers without being listed.
+1. List the public egress addresses of your servers in `SB_OWN_EGRESS_IPS`: IPv4 addresses and IPv6 `/64` prefixes in any valid notation (`2001:db8::/64` works), comma separated with or without spaces, for example `203.0.113.7, 2a01:4f8:c014:160e::/64`. Callers on the Docker network count as your own servers without being listed.
 2. Requests from those addresses get **no per-address limit** unless they carry the end user's address in the `x-forwarded-client-ip` header. Send it on every Auth call made on behalf of a user:
 
    ```ts

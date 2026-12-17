@@ -62,6 +62,9 @@ configs:
              for i = 1, 4 do g[i] = string.format('%x', tonumber(g[i] or '0', 16) or 0) end
              return g[1] .. ':' .. g[2] .. ':' .. g[3] .. ':' .. g[4] .. '::/64'
            end
+           local o = ','
+           for e in own:gmatch('[^,%s]+') do o = o .. (e:sub(-3) == '/64' and e:find(':', 1, true) and bucket(e:sub(1, -4)) or e) .. ',' end
+           own = o
            kong.service.request.clear_header('x-sb-client-ip')
            local edge = kong.client.get_forwarded_ip()
            local ip = edge
@@ -1482,7 +1485,7 @@ services:
       SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
       SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "0e3c457d25"
+      SB_KONG_CONFIG_REV: "0e3c457d26"
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       KONG_PROXY_ACCESS_LOG: /dev/stdout combined
