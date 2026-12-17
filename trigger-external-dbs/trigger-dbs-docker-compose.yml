@@ -304,7 +304,7 @@ services:
         set -e
         mc alias set myminio http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}
         mc mb --ignore-existing myminio/packets
-        mc mb --ignore-existing myminio/$${ARTIFACTS_OBJECT_STORE_BUCKET}
+        mc mb --ignore-existing "myminio/$${ARTIFACTS_OBJECT_STORE_BUCKET}"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
       MINIO_ROOT_PASSWORD: "${MINIO_PASSWORD}"
