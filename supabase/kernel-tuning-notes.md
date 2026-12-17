@@ -153,7 +153,7 @@ DIRECT_URL="postgresql://postgres:YOUR_PASSWORD@baseloop-supabase-soskt5-supabas
 
 ## PostgreSQL 17 Upgrade Notes
 
-These compose files use PostgreSQL 17 (`supabase/postgres:17.6.1.041`). Key considerations:
+These compose files use PostgreSQL 17 (`supabase/postgres:17.12.0.002`). Key considerations:
 
 ### New deployments
 Just use the compose file as-is. PG17 will initialize a fresh PGDATA directory.

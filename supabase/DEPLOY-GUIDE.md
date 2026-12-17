@@ -345,7 +345,7 @@ For production on dedicated servers, run [`../SERVER-SETUP.md`](../SERVER-SETUP.
 | Auth emails not sending | Configure real SMTP credentials (defaults use a fake mail server) |
 | "too many connections" | Check connection usage with `SELECT usename, count(*) FROM pg_stat_activity GROUP BY usename;` |
 | PostgREST fails on startup | Ensure all schemas in `PGRST_DB_SCHEMAS` exist (`public,graphql_public`) |
-| GraphQL says `pg_graphql extension is not enabled` | Run `create extension pg_graphql;` (not installed by default on fresh PG 17.6.1.136 databases) |
+| GraphQL says `pg_graphql extension is not enabled` | Run `create extension pg_graphql;` (not installed by default on fresh databases since PG image 17.6.1.136) |
 | Upgrading an existing deployment | Follow [`UPGRADE-GUIDE.md`](UPGRADE-GUIDE.md) (backup, env changes, JWT secret cleanup, verification, rollback) |
 | Kong startup error | Usually a config quoting issue — check kong logs for YAML parse errors |
 

@@ -222,19 +222,19 @@ Image versions track the upstream self-hosted release
 
 | Service | Image | Role |
 |---------|-------|------|
-| **db** | `supabase/postgres:17.6.1.136` | PostgreSQL 17 database |
-| **kong** | `kong/kong:3.9.3` | API gateway / reverse proxy |
-| **auth** | `supabase/gotrue:v2.196.0` | Authentication (GoTrue) |
-| **rest** | `postgrest/postgrest:v14.17` | RESTful API (PostgREST) |
-| **realtime** | `supabase/realtime:v2.134.10` | WebSocket subscriptions |
-| **storage** | `supabase/storage-api:v1.74.0` | File storage API |
-| **imgproxy** | `darthsim/imgproxy:v3.31.4` | Image transformation |
-| **meta** | `supabase/postgres-meta:v0.99.0` | Database metadata API |
-| **studio** | `supabase/studio:2026.09.07-sha-7996410` | Dashboard UI |
-| **analytics** | `supabase/logflare:1.50.10` | Log analytics |
-| **vector** | `timberio/vector:0.53.0-alpine` | Log collection |
-| **functions** | `supabase/edge-runtime:v1.76.2` | Deno Edge Functions |
-| **supavisor** | `supabase/supavisor:2.9.12` | Connection pooler |
+| **db** | `supabase/postgres:17.12.0.002` | PostgreSQL 17 database |
+| **kong** | `kong/kong:3.9.5` | API gateway / reverse proxy |
+| **auth** | `supabase/gotrue:v2.199.0` | Authentication (GoTrue) |
+| **rest** | `postgrest/postgrest:v14.18` | RESTful API (PostgREST) |
+| **realtime** | `supabase/realtime:v2.177.1` | WebSocket subscriptions |
+| **storage** | `supabase/storage-api:v1.98.7` | File storage API |
+| **imgproxy** | `ghcr.io/imgproxy/imgproxy:v4.0.25` | Image transformation |
+| **meta** | `supabase/postgres-meta:v0.100.1` | Database metadata API |
+| **studio** | `supabase/studio:2026.11.30-sha-2135b29` | Dashboard UI |
+| **analytics** | `supabase/logflare:1.56.0` | Log analytics |
+| **vector** | `timberio/vector:0.62.0-alpine` | Log collection |
+| **functions** | `supabase/edge-runtime:v1.79.2` | Deno Edge Functions |
+| **supavisor** | `supabase/supavisor:2.10.2` | Connection pooler |
 
 One-shot jobs that run on every deploy and exit: **db-init** (copies Postgres
 config + generates the self-signed TLS cert on first run), **db-jwt-reset**
@@ -313,7 +313,7 @@ psql "postgresql://postgres.YOUR_TENANT:YOUR_PASSWORD@SERVER_IP:6544/postgres?pg
 
 ## PostgreSQL 17 Upgrade Notes
 
-These templates use PostgreSQL 17 (`supabase/postgres:17.6.1.136`).
+These templates use PostgreSQL 17 (`supabase/postgres:17.12.0.002`). Moving between 17.x image versions (for example 17.6.1.136 to 17.12.0.002) is a minor upgrade: the data directory is reused as it is.
 
 ### New deployments
 
@@ -346,13 +346,13 @@ Requires both PG15 and PG17 binaries. See [Supabase upgrade docs](https://supaba
 - **Authentication**: Supabase prefers `scram-sha-256` over `md5`. Custom roles may need password reset.
 - **Logical replication**: Slots are NOT preserved during major version upgrades.
 - **Expression indexes**: May need explicit `search_path` on referenced functions.
-- **pg_graphql is not installed on fresh databases** (upstream change in `17.6.1.136`). `/graphql/v1` answers `pg_graphql extension is not enabled` until you run `create extension pg_graphql;`. Databases that already have it keep it.
+- **pg_graphql is not installed on fresh databases** (upstream change since `17.6.1.136`). `/graphql/v1` answers `pg_graphql extension is not enabled` until you run `create extension pg_graphql;`. Databases that already have it keep it.
 
 ## Upgrading an existing deployment
 
 Deployments created from an older version of these templates can be upgraded in
 place: paste the new compose file, update the env vars listed below, and
-redeploy. The Postgres image only moves within the 17.6.x line, so the data
+redeploy. The Postgres image stays on major version 17, so the data
 directory is reused as-is. **[`UPGRADE-GUIDE.md`](UPGRADE-GUIDE.md) walks through
 this step by step**, with backups, verification, optional JWT secret rotation and
 rollback; the table below is the summary.
@@ -367,6 +367,9 @@ rollback; the table below is the summary.
 | `LOGFLARE_LOGGER_BACKEND_API_KEY` removed | Only `LOGFLARE_PUBLIC_ACCESS_TOKEN` and `LOGFLARE_PRIVATE_ACCESS_TOKEN` are used now. |
 | New required `S3_PROTOCOL_ACCESS_KEY_ID` / `S3_PROTOCOL_ACCESS_KEY_SECRET` | Generate them; they protect the S3-compatible endpoint at `/storage/v1/s3`. |
 | Kong: `/rest/v1/` OpenAPI root is service-role only, Realtime `/api/tenants` and `/api/openapi` are blocked | Upstream security hardening. Normal `/rest/v1/<table>` and Realtime websocket access are unaffected. |
+| Realtime v2.177 | Nothing: the compose now starts Realtime through its own entrypoint with a random Erlang cookie per start, and replaces `DNS_NODES` with `GEN_RPC_SOCKET_IP` / `CLUSTER_STRATEGIES` (single node). Realtime runs its tenant migrations on first start. |
+| imgproxy v4 (`ghcr.io/imgproxy/imgproxy`, was `darthsim/imgproxy` v3) | Nothing for the default setup. The compose sets `IMGPROXY_MAX_SRC_FILE_SIZE` (50 MB) and `IMGPROXY_MAX_ANIMATION_FRAMES` (150). If you added your own `IMGPROXY_*` variables, check them against the imgproxy v4 documentation. |
+| Vector 0.62 | Nothing: the compose sets `VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true`, which newer Vector needs to keep reading `${LOGFLARE_PUBLIC_ACCESS_TOKEN}` in the embedded config. |
 | Edge functions main worker | `functions-init` only seeds files that do not exist. To pick up the new upstream worker (hybrid HS256/ES256 verification, `deno.jsonc` import map), delete `files/volumes/functions/main/index.ts` before redeploying. |
 
 Reassign Studio-created objects in `public` to `postgres` (adapted from upstream
@@ -446,7 +449,7 @@ PostgREST v14 validates schemas on startup. If `PGRST_DB_SCHEMAS` references a s
 
 ### GraphQL returns "pg_graphql extension is not enabled"
 
-Fresh Postgres `17.6.1.136` databases no longer install `pg_graphql` by default. Run `create extension pg_graphql;` as `supabase_admin` (or from the Studio SQL editor) and it works immediately.
+Fresh Postgres databases (image `17.6.1.136` and later) no longer install `pg_graphql` by default. Run `create extension pg_graphql;` as `supabase_admin` (or from the Studio SQL editor) and it works immediately.
 
 ### Realtime hitting connection limits
 

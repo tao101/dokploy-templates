@@ -95,20 +95,35 @@ See [UPGRADE-GUIDE.md](UPGRADE-GUIDE.md) for upgrading a deployment that still h
 
 Studio and postgres-meta run SQL as `STUDIO_DB_USER`, by default the non-superuser `postgres`, as upstream does ([remove superuser access](https://supabase.com/docs/guides/self-hosting/remove-superuser-access)). A deployment created when Studio ran as `supabase_admin` has objects owned by that role: reassign them (README, "Upgrading an existing deployment") or set `STUDIO_DB_USER=supabase_admin` to keep the old behaviour.
 
+`init: true` on `studio` and `meta` puts a small init process in front of Node, so signals are forwarded and the containers stop cleanly.
+
 Kong does not publish ports: Dokploy's Traefik reaches it on the Docker network. Logflare (`analytics`) does not publish port 4000 either.
 
 ### Auth (GoTrue)
 
 - `GOTRUE_JWT_ISSUER` is `API_EXTERNAL_URL`, which must end in `/auth/v1`.
+- `GOTRUE_DB_MAX_IDLE_POOL_SIZE` keeps idle connections below `GOTRUE_DB_MAX_POOL_SIZE` (`GOTRUE_DB_POOL`).
 - For Google Sign In on mobile with ID tokens you may need `GOTRUE_EXTERNAL_SKIP_NONCE_CHECK: true`. Other optional settings you can add to the `auth` service: `GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED`, `GOTRUE_SMTP_MAX_FREQUENCY`.
 
 ### Realtime
 
 The container name `realtime-dev.<prefix>-realtime` looks odd but is required: Realtime takes the tenant id from the first label of its host name.
 
+The stack runs one Realtime node:
+
+- The image ships with one fixed Erlang distribution cookie. The `entrypoint` generates a random `RELEASE_COOKIE` on every start, then hands over to the image's own `/app/run.sh`. Set `RELEASE_COOKIE` yourself (same value on all nodes) only if you run several Realtime nodes that must cluster.
+- `GEN_RPC_SOCKET_IP: 127.0.0.1` binds the internal gen_rpc listener to loopback; nothing else on the Docker network needs it.
+- `CLUSTER_STRATEGIES: ""` turns peer discovery off (it replaces the old `DNS_NODES`).
+
 ### Storage
 
 Files are stored on disk (`STORAGE_BACKEND: file`). `GLOBAL_S3_BUCKET` is the directory name in that mode and the bucket name with an S3 backend. The `S3_PROTOCOL_*` variables are the credentials of the S3-compatible endpoint at `/storage/v1/s3`.
+
+### imgproxy, Logflare, Vector
+
+- imgproxy v4 is pulled from `ghcr.io/imgproxy/imgproxy`. `IMGPROXY_MAX_SRC_FILE_SIZE` (50 MB) and `IMGPROXY_MAX_ANIMATION_FRAMES` (150) bound the work one transformation request can cause, next to `IMGPROXY_MAX_SRC_RESOLUTION`.
+- `LOGFLARE_SHUTDOWN_WITHDRAWAL_TIMEOUT_MS: "0"` lets Logflare stop immediately on a redeploy instead of waiting to be drained from a cluster it is not part of.
+- `VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION: "true"` keeps Vector expanding `${LOGFLARE_PUBLIC_ACCESS_TOKEN}` in the embedded config. The config is part of this compose file, not user input.
 
 ### Postgres (`db-init`, `db`)
 
