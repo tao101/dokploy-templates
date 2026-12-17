@@ -26,8 +26,20 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-if ! [[ "$PORTS" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
-  echo "--ports takes port numbers separated by commas, e.g. 5432,6543" >&2
+PORTS_OK=1
+if [[ "$PORTS" =~ ^[0-9]{1,5}(,[0-9]{1,5})*$ ]]; then
+  IFS=, read -ra PORT_LIST <<< "$PORTS"
+  # iptables multiport takes at most 15 ports; a longer list or an
+  # out-of-range port makes every ban fail while the jail looks active.
+  [ "${#PORT_LIST[@]}" -le 15 ] || PORTS_OK=0
+  for p in "${PORT_LIST[@]}"; do
+    if (( 10#$p < 1 || 10#$p > 65535 )); then PORTS_OK=0; fi
+  done
+else
+  PORTS_OK=0
+fi
+if [ "$PORTS_OK" -ne 1 ]; then
+  echo "--ports takes 1 to 15 port numbers (1-65535) separated by commas, e.g. 5432,6543" >&2
   exit 2
 fi
 
@@ -64,6 +76,10 @@ else
     sed -i "s|^ignoreip = .*|& $EXTRA_IGNORE|" "$JAIL"
   fi
   sed -i "s|port=\"5432,6543\"|port=\"$PORTS\"|" "$JAIL"
+  if [[ "$(<"$JAIL")" != *"port=\"$PORTS\""* ]]; then
+    echo "could not set port=\"$PORTS\" in $JAIL; set it by hand and restart fail2ban" >&2
+    exit 1
+  fi
 fi
 
 # fail2ban refuses to start a jail whose log file is missing
