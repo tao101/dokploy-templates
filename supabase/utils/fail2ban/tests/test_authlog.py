@@ -89,6 +89,22 @@ class Postgres(unittest.TestCase):
         out = run("app-db", [(9.77, pg(REAL, tail))])
         self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=hba"])
 
+    def test_hba_replication_rejection_counts(self):
+        tail = (
+            'x@[unknown] FATAL:  no pg_hba.conf entry for replication connection'
+            ' from host "8.8.4.4", user "x", no encryption'
+        )
+        out = run("app-db", [(9.77, pg(REAL, tail))])
+        self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=hba"])
+
+    def test_hba_replication_reject_line_counts(self):
+        tail = (
+            'x@[unknown] FATAL:  pg_hba.conf rejects replication connection'
+            ' for host "8.8.4.4", user "x", SSL encryption'
+        )
+        out = run("app-db", [(9.77, pg(REAL, tail))])
+        self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=hba"])
+
     def test_other_log_lines_are_ignored(self):
         out = run("app-db", [(9.77, pg(REAL, "postgres@postgres LOG:  statement: select 1"))])
         self.assertEqual(out, [])

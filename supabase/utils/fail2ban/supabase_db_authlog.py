@@ -70,8 +70,11 @@ PG_PREFIX_RE = re.compile(
 # statement goes on after it, so neither ends the line this way.
 PG_FAILURE_RE = re.compile(
     r'(?:^| )FATAL:  (?:(?P<password>password authentication failed for user "[^"]*")'
-    r"|(?P<hba>(?:no pg_hba\.conf entry|pg_hba\.conf rejects connection)"
+    r"|(?P<hba>(?:(?:no pg_hba\.conf entry|pg_hba\.conf rejects connection)"
     r' for host "[^"]*", user "[^"]*", database "[^"]*"'
+    r"|(?:no pg_hba\.conf entry for replication connection from"
+    r"|pg_hba\.conf rejects replication connection for)"
+    r' host "[^"]*", user "[^"]*")'
     r"(?:, (?:SSL|GSS|no) encryption)?))$"
 )
 
