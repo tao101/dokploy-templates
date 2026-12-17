@@ -32,7 +32,7 @@ import sys
 
 LIMIT = 131072          # MAX_ARG_STRLEN on Linux
 BUDGET = 118000         # documented budget in README.md and TEMPLATE-NOTES.md
-BLOCK_SCALAR = re.compile(r'(:|^\s*-)\s*[|>][-+0-9]*\s*$')
+BLOCK_SCALAR = re.compile(r"""(:|^\s*-)\s*[|>][-+0-9]*\s*$|^[^'"#]*(:|^\s*-)\s*[|>][-+0-9]*\s+#.*$""")
 
 
 def minify(text):
