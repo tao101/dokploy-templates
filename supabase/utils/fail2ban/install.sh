@@ -73,4 +73,7 @@ sleep 2
 systemctl is-active --quiet supabase-db-authlog.service || { echo "collector is not running: journalctl -u supabase-db-authlog" >&2; exit 1; }
 fail2ban-client status supabase-db
 echo
-echo "Following: $(journalctl -u supabase-db-authlog --since '-1min' --no-pager -o cat | grep -c '^following ') container(s). List: journalctl -u supabase-db-authlog | grep following"
+# Only this run of the service, and each container once: the collector logs
+# "following" again when it follows a container anew.
+INVOCATION="$(systemctl show -p InvocationID --value supabase-db-authlog.service)"
+echo "Following: $(journalctl _SYSTEMD_INVOCATION_ID="$INVOCATION" --no-pager -o cat | sed -n 's/^following //p' | sort -u | wc -l | tr -d ' ') container(s). List: journalctl -u supabase-db-authlog | grep following"
