@@ -110,6 +110,41 @@ class Postgres(unittest.TestCase):
         )
         self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"])
 
+    def test_error_that_echoes_the_failure_text_is_not_counted(self):
+        value = "FATAL:  password authentication failed for user x"
+        out = run(
+            "app-db",
+            [
+                (9.770794, pg(REAL, f'app@postgres ERROR:  invalid input syntax for type integer: "{value}"')),
+                (9.770857, pg(REAL, f"app@postgres STATEMENT:  select '{value}'::int")),
+            ],
+        )
+        self.assertEqual(out, [])
+
+    def test_echoed_failure_text_with_a_quoted_user_is_not_counted(self):
+        value = 'FATAL:  password authentication failed for user "x"'
+        out = run(
+            "app-db",
+            [(9.77, pg(REAL, f'app@postgres ERROR:  invalid input syntax for type integer: "{value}"'))],
+        )
+        self.assertEqual(out, [])
+
+    def test_log_word_in_database_name_does_not_hide_a_wrong_password(self):
+        tail = 'postgres@d LOG:  x FATAL:  password authentication failed for user "postgres"'
+        out = run("app-db", [(9.77, pg(REAL, tail))])
+        self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"])
+
+    def test_line_break_in_database_name_with_a_real_user(self):
+        # database name "post\ngres": the failure text starts a line of its own
+        out = run(
+            "app-db",
+            [
+                (9.770794, pg(REAL, "postgres@post")),
+                (9.770857, 'gres FATAL:  password authentication failed for user "postgres"'),
+            ],
+        )
+        self.assertEqual(out, [f"{DAY}09Z app-db failed-login ip={REAL} via=db reason=password"])
+
     def long_run(self, start):
         # one run with a line every millisecond for half a second; after the
         # 200 ms mark every line carries a made-up prefix for OTHER

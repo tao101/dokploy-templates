@@ -65,9 +65,14 @@ DOCKER_TS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z ?")
 PG_PREFIX_RE = re.compile(
     r"^(?P<ip>[0-9A-Fa-f:.]+) \d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? \S+ \[\d+\] "
 )
+# The failure text must end the line in the exact form Postgres writes it. A
+# value that an error message echoes is wrapped in double quotes and a logged
+# statement goes on after it, so neither ends the line this way.
 PG_FAILURE_RE = re.compile(
-    r"FATAL:\s+(?:(?P<password>password authentication failed for user )"
-    r"|(?P<hba>no pg_hba\.conf entry for host |pg_hba\.conf rejects connection for host ))"
+    r'(?:^| )FATAL:  (?:(?P<password>password authentication failed for user "[^"]*")'
+    r"|(?P<hba>(?:no pg_hba\.conf entry|pg_hba\.conf rejects connection)"
+    r' for host "[^"]*", user "[^"]*", database "[^"]*"'
+    r"(?:, (?:SSL|GSS|no) encryption)?))$"
 )
 
 # Supavisor writes `key=value` metadata, then `peer_ip=<address> [level] text`.
@@ -114,6 +119,10 @@ def db_failure(lines):
     cannot: it is the prefix the server writes before any client text. A run
     that reports a failed login is therefore counted once, for the first
     address the server wrote.
+
+    A client that is already logged in and can make the server log a line
+    that ends with the exact failure text still gets a record for its own
+    address.
     """
     reason = None
     for text in lines:
