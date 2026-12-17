@@ -348,6 +348,31 @@ class Names(unittest.TestCase):
         )
 
 
+class Discovery(unittest.TestCase):
+    def test_failed_docker_ps_is_reported(self):
+        result = subprocess.CompletedProcess(["docker"], 1, stdout="", stderr="Cannot connect\n")
+        printed = io.StringIO()
+        with mock.patch.object(authlog.subprocess, "run", return_value=result):
+            with contextlib.redirect_stdout(printed):
+                names = authlog.running_containers()
+        self.assertEqual(names, [])
+        self.assertIn("docker ps failed: Cannot connect", printed.getvalue())
+
+    def test_docker_ps_that_cannot_run_raises(self):
+        # main catches these and scans again later
+        for error in (OSError("no docker"), subprocess.TimeoutExpired(["docker"], 30)):
+            with mock.patch.object(authlog.subprocess, "run", side_effect=error):
+                with self.assertRaises(type(error)):
+                    authlog.running_containers()
+
+    def test_only_matching_names_are_returned(self):
+        result = subprocess.CompletedProcess(
+            ["docker"], 0, stdout="app-db\napp-kong\napp-pooler\napp-db-init\n", stderr=""
+        )
+        with mock.patch.object(authlog.subprocess, "run", return_value=result):
+            self.assertEqual(authlog.running_containers(), ["app-db", "app-pooler"])
+
+
 class Follow(unittest.TestCase):
     def test_docker_logs_failure_is_reported(self):
         script = (
