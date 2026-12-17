@@ -14,14 +14,16 @@ This script removes comment-only lines:
 It does not parse the embedded languages, so it also drops a line of a heredoc
 or multiline string that only looks like a comment. The report prints how many
 embedded lines were dropped; -v lists them, so check them before deploying the
-minified file.
+minified file. Outside block scalars any line starting with `#` is taken for a
+YAML comment, including a continuation line of a multi-line quoted scalar; those
+are counted and listed separately.
 
 Usage:
   minify-compose.py docker-compose.yml                    # report only
   minify-compose.py docker-compose.yml -o small.yml       # write the result
   minify-compose.py docker-compose.yml --env stack.env    # include the env in the size check
-  minify-compose.py docker-compose.yml -v                 # list dropped embedded lines
-Exit code 1 when compose + env (after minifying) are over the limit.
+  minify-compose.py docker-compose.yml -v                 # list dropped lines
+Exit code 1 when compose + env (after minifying) are over the budget.
 """
 import argparse
 import base64
@@ -29,13 +31,13 @@ import re
 import sys
 
 LIMIT = 131072          # MAX_ARG_STRLEN on Linux
-MARGIN = 4096           # the rest of Dokploy's command (paths, docker compose call)
+BUDGET = 118000         # documented budget in README.md and TEMPLATE-NOTES.md
 BLOCK_SCALAR = re.compile(r'(:|^\s*-)\s*[|>][-+0-9]*\s*$')
 
 
 def minify(text):
-    """Return (minified text, comment lines dropped from inside block scalars)."""
-    out, dropped = [], []
+    """Return (minified text, lines dropped inside block scalars, lines dropped outside)."""
+    out, dropped, top = [], [], []
     in_block, block_indent = False, 0
     for line in text.split('\n'):
         stripped = line.strip()
@@ -55,11 +57,12 @@ def minify(text):
                     out.append(line)
                 continue
         if stripped.startswith('#'):
+            top.append(stripped)
             continue
         if BLOCK_SCALAR.search(line):
             in_block, block_indent = True, indent
         out.append(line)
-    return re.sub(r'\n{3,}', '\n\n', '\n'.join(out)), dropped
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(out)), dropped, top
 
 
 def b64len(text):
@@ -71,12 +74,12 @@ def main():
     parser.add_argument('compose')
     parser.add_argument('-o', '--output', help='write the minified compose here')
     parser.add_argument('--env', help='env file deployed with the compose (counts toward the limit)')
-    parser.add_argument('-v', '--verbose', action='store_true', help='list comment lines dropped from embedded configs')
+    parser.add_argument('-v', '--verbose', action='store_true', help='list dropped comment lines')
     args = parser.parse_args()
 
     with open(args.compose) as handle:
         original = handle.read()
-    small, dropped = minify(original)
+    small, dropped, top = minify(original)
     env = ''
     if args.env:
         with open(args.env) as handle:
@@ -84,19 +87,21 @@ def main():
     if args.verbose:
         for line in dropped:
             print('  drop:', line[:120])
+        for line in top:
+            print('  drop yaml:', line[:120])
     if args.output:
         with open(args.output, 'w') as handle:
             handle.write(small)
 
     before = b64len(original) + b64len(env)
     after = b64len(small) + b64len(env)
-    print(f'compose: {len(original)} -> {len(small)} bytes ({len(dropped)} comment lines dropped from embedded configs)')
-    print(f'base64(compose) + base64(env): {before} as is, {after} minified; limit {LIMIT}, keep under {LIMIT - MARGIN}')
-    if after > LIMIT - MARGIN:
+    print(f'compose: {len(original.encode())} -> {len(small.encode())} bytes ({len(dropped)} comment lines dropped from embedded configs, {len(top)} YAML comment lines)')
+    print(f'base64(compose) + base64(env): {before} as is, {after} minified; limit {LIMIT}, keep under {BUDGET}')
+    if after > BUDGET:
         print('Too large even when minified: shorten the env file comments or move config out of the compose.')
         return 1
-    if before > LIMIT - MARGIN:
-        print('Over the limit as is: deploy the minified file.' if args.output else 'Over the limit as is: rerun with -o to write the minified file.')
+    if before > BUDGET:
+        print('Over the budget as is: deploy the minified file.' if args.output else 'Over the budget as is: rerun with -o to write the minified file.')
     return 0
 
 
