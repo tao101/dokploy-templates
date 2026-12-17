@@ -117,7 +117,7 @@ For automated domain enforcement, the only built-in path is SSO (Baserow Enterpr
 
 ## Security checklist
 
-The env file ships with placeholder secrets. **Replace all of these before exposing the instance publicly:**
+The env file ships with blank secrets and the deploy fails until `SECRET_KEY`, `BASEROW_JWT_SIGNING_KEY`, `DATABASE_PASSWORD`, `REDIS_PASSWORD` and `BASEROW_PUBLIC_URL` are set. **Generate a fresh value for each:**
 
 | Variable | Why |
 |----------|-----|
@@ -132,7 +132,9 @@ Then:
 - [ ] Pin `BASEROW_VERSION` (don't use `latest`).
 - [ ] Disable public signups via Admin → Settings after creating your admin accounts.
 - [ ] Set `BASEROW_ENABLE_SECURE_PROXY_SSL_HEADER=true` (default).
-- [ ] Set `BASEROW_WEBHOOKS_ALLOW_PRIVATE_ADDRESS=false` (default) unless you genuinely need internal webhooks.
+- [ ] Leave the four `*_ALLOW_PRIVATE_ADDRESS` switches unset (webhooks, integrations, data syncs, SSO). The compose turns the data-sync and SSO ones off, which upstream leaves on for backwards compatibility.
+- [ ] Nothing but Caddy is reachable: Postgres and Redis are on the compose network only and no port is published on the host. Keep it that way; ports that Docker publishes are not filtered by `ufw`.
+- [ ] The first account to register becomes the instance admin. Register it right after the first deploy, before sharing the URL.
 - [ ] Schedule a Postgres backup (Dokploy backups or host-level `pg_dump` cron).
 - [ ] Restrict the domain to internal IPs (Dokploy → Domains → Advanced) if the instance is for staff only.
 - [ ] If you enable SSO, also disable email + password login in Admin → Authentication providers.
