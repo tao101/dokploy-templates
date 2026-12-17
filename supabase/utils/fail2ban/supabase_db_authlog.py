@@ -254,16 +254,19 @@ def follow(name, since, last_seen):
     # one is Docker's own message, kept to say why the stream ended.
     untimed = ""
     killed = False
+    ended = False
     try:
         while True:
             readable, _, _ = select.select([descriptor], [], [], 0.1)
             if not readable:
                 collector.flush()
                 if process.poll() is not None:
+                    ended = True
                     break
                 continue
             chunk = os.read(descriptor, 65536)
             if not chunk:
+                ended = True
                 break
             pending += chunk
             *complete, pending = pending.split(b"\n")
@@ -283,6 +286,13 @@ def follow(name, since, last_seen):
                 pending = b""
     finally:
         collector.flush()
+        # The stream can close a moment before Docker has exited, so a stream
+        # that ended on its own gets a short wait before being treated as stuck.
+        if ended:
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
         if process.poll() is None:
             process.kill()
             killed = True
