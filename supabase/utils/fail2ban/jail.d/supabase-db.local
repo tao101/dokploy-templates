@@ -1,0 +1,21 @@
+# Bans an address after 3 failed logins on a published Supabase database port
+# (Postgres direct, Supavisor session and transaction mode).
+#
+# Docker forwards published ports, so a ban in the host's INPUT chain would
+# block nothing. The ban goes into DOCKER-USER, where the port is the
+# container's own (5432 and 6543), not the published one. A banned address
+# loses the database ports only: websites and SSH keep working.
+
+[supabase-db]
+enabled  = true
+filter   = supabase-db
+backend  = auto
+logpath  = /var/log/supabase-db-auth.log
+maxretry = 3
+findtime = 10m
+bantime  = 1h
+action   = iptables-multiport[chain="DOCKER-USER", port="5432,6543", protocol="tcp", blocktype="DROP"]
+
+# Never ban the server itself, private networks or Docker networks. Add the
+# public addresses of your own servers and offices after these, space-separated.
+ignoreip = 127.0.0.1/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16

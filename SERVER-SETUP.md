@@ -373,6 +373,8 @@ bantime  = 86400
 sudo systemctl enable --now fail2ban
 ```
 
+This jail watches SSH only. If a Supabase stack on the server publishes its database ports beyond `127.0.0.1`, add the database jail from [`supabase/utils/fail2ban`](supabase/utils/fail2ban/README.md): it bans an address after 3 wrong database logins. A plain fail2ban jail cannot do that, because Docker forwards published ports past the chain fail2ban normally bans in.
+
 ### SSH Hardening
 
 > Make sure you have SSH key access before applying `PasswordAuthentication no`.

@@ -1,0 +1,15 @@
+[Unit]
+Description=Collect failed Supabase database logins for fail2ban
+After=docker.service
+Requires=docker.service
+
+[Service]
+ExecStart=/usr/local/sbin/supabase-db-authlog
+Restart=always
+RestartSec=5
+Nice=10
+# Optional settings, see the top of /usr/local/sbin/supabase-db-authlog
+EnvironmentFile=-/etc/default/supabase-db-authlog
+
+[Install]
+WantedBy=multi-user.target

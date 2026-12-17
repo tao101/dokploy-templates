@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Installs brute-force protection for published Supabase database ports:
+# the failed-login collector (systemd service) and the fail2ban jail.
+#
+# Usage: sudo ./install.sh [--ignoreip "203.0.113.10 203.0.113.11"]
+#
+# --ignoreip  public addresses that must never be banned (your other servers,
+#             an office). Only used when the jail file does not exist yet;
+#             later, edit /etc/fail2ban/jail.d/supabase-db.local.
+#
+# Safe to run again: it updates the collector and the filter, and keeps an
+# existing jail file.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EXTRA_IGNORE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ignoreip) EXTRA_IGNORE="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$(id -u)" -ne 0 ]; then echo "run as root" >&2; exit 1; fi
+command -v docker >/dev/null || { echo "docker not found" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "python3 not found" >&2; exit 1; }
+if ! command -v fail2ban-client >/dev/null; then
+  echo "fail2ban is not installed. Install it first (SERVER-SETUP.md, section 12):" >&2
+  echo "  apt install -y fail2ban" >&2
+  exit 1
+fi
+if ! iptables -S DOCKER-USER >/dev/null 2>&1; then
+  echo "iptables chain DOCKER-USER not found: is Docker running with iptables enabled?" >&2
+  exit 1
+fi
+
+install -m 0755 "$HERE/supabase_db_authlog.py" /usr/local/sbin/supabase-db-authlog
+install -m 0644 "$HERE/supabase-db-authlog.service" /etc/systemd/system/supabase-db-authlog.service
+install -m 0644 "$HERE/filter.d/supabase-db.conf" /etc/fail2ban/filter.d/supabase-db.conf
+install -m 0644 "$HERE/logrotate.d/supabase-db-auth" /etc/logrotate.d/supabase-db-auth
+
+JAIL=/etc/fail2ban/jail.d/supabase-db.local
+if [ -e "$JAIL" ]; then
+  echo "keeping existing $JAIL"
+else
+  install -m 0644 "$HERE/jail.d/supabase-db.local" "$JAIL"
+  if [ -n "$EXTRA_IGNORE" ]; then
+    sed -i "s|^ignoreip = .*|& $EXTRA_IGNORE|" "$JAIL"
+  fi
+fi
+
+# fail2ban refuses to start a jail whose log file is missing
+[ -e /var/log/supabase-db-auth.log ] || install -m 0640 -o root -g adm /dev/null /var/log/supabase-db-auth.log
+
+systemctl daemon-reload
+systemctl enable supabase-db-authlog.service >/dev/null
+systemctl restart supabase-db-authlog.service
+systemctl enable fail2ban >/dev/null 2>&1 || true
+if systemctl is-active --quiet fail2ban; then
+  fail2ban-client reload >/dev/null
+else
+  systemctl start fail2ban
+fi
+
+sleep 2
+systemctl is-active --quiet supabase-db-authlog.service || { echo "collector is not running: journalctl -u supabase-db-authlog" >&2; exit 1; }
+fail2ban-client status supabase-db
+echo
+echo "Following: $(journalctl -u supabase-db-authlog --since '-1min' --no-pager -o cat | grep -c '^following ') container(s). List: journalctl -u supabase-db-authlog | grep following"

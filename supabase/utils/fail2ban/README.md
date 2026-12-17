@@ -1,0 +1,82 @@
+# Brute-force protection for published database ports
+
+When `DB_BIND_ADDRESS` is not `127.0.0.1`, the Postgres port and the two Supavisor ports can be reached from other machines, and the database password is the only thing in front of them. This kit bans an address after **3 wrong logins in 10 minutes**, for 1 hour, on the database ports only.
+
+It is a second layer. Keeping the ports on `127.0.0.1` or a private address, or a firewall outside the server, is still the better protection (see [Database ports](../../README.md#database-ports)).
+
+## What it installs
+
+| Piece | Where | What it does |
+|-------|-------|--------------|
+| `supabase-db-authlog` | `/usr/local/sbin`, systemd service | Follows the logs of the `*-db` and `*-pooler` containers and writes one line per failed login to `/var/log/supabase-db-auth.log` |
+| filter `supabase-db` | `/etc/fail2ban/filter.d` | Reads that file |
+| jail `supabase-db` | `/etc/fail2ban/jail.d/supabase-db.local` | 3 failures in 10 minutes, ban for 1 hour in the `DOCKER-USER` chain, TCP ports 5432 and 6543 |
+| logrotate rule | `/etc/logrotate.d` | Weekly, 8 files |
+
+One install covers every Supabase stack on the server. A stack deployed later is picked up within 10 seconds, and so is a container that was redeployed: the collector follows containers by name, not by id.
+
+## Install
+
+fail2ban itself comes from [`SERVER-SETUP.md`](../../../SERVER-SETUP.md#fail2ban). Then, on the server:
+
+```bash
+cd supabase/utils/fail2ban
+sudo ./install.sh --ignoreip "203.0.113.10 203.0.113.11"
+```
+
+`--ignoreip` takes the public addresses that must never be banned: your other servers, CI, an office with a fixed address. The server itself, private networks and Docker networks are always ignored. Later changes go in `/etc/fail2ban/jail.d/supabase-db.local`, followed by `sudo fail2ban-client reload supabase-db`.
+
+## Check that it works
+
+From a machine that is **not** on the ignore list, enter a wrong password three times, a few seconds apart:
+
+```bash
+PGPASSWORD=wrong psql "host=YOUR_SERVER port=YOUR_DIRECT_PORT user=postgres dbname=postgres" -c "select 1"
+```
+
+The first three attempts answer `password authentication failed`. The fourth times out. On the server:
+
+```bash
+sudo fail2ban-client status supabase-db          # the address is under "Banned IP list"
+sudo tail /var/log/supabase-db-auth.log          # one line per wrong login
+sudo fail2ban-client set supabase-db unbanip ADDRESS
+```
+
+A ban only shows in `fail2ban-client status` and in a connection that times out. Do the test once after the install and again after an upgrade of Postgres or Supavisor: if their log format changes, the collector stops seeing failures and nothing else will tell you.
+
+## What counts as a failed login
+
+- Postgres: a wrong password, an unknown user, a connection that `pg_hba.conf` refuses.
+- Supavisor: a wrong password, an unknown user, an unknown tenant, a user name without a tenant.
+
+`psql` and other libpq clients try a password twice (with TLS, then without), which writes two log entries. The collector counts that pair once, so three wrong passwords are three failures whatever the client.
+
+Failures from private and Docker addresses are not written: they come from other containers on the server.
+
+## Limits
+
+- **IPv6.** Docker publishes ports on IPv6 too, and for a container on an IPv4-only network it hides the client address behind the bridge gateway. Such a login cannot be attributed, so it is never banned. If the server has a public IPv6 address, close the published database ports for IPv6 (replace the ports with your published ones and make the rule persistent):
+
+  ```bash
+  sudo ip6tables -I INPUT -p tcp -m multiport --dports 5432,5433,6543 -j DROP
+  ```
+
+- **The ban covers the database ports of every stack on the server**, because behind Docker's port mapping they are all 5432 and 6543. An address banned for wrong logins on a staging database cannot reach the production database either until the ban ends.
+- **Log text is partly chosen by the client.** User, database and application names are written to the log as sent, line breaks included. The collector only takes the address from the part of an entry the server writes itself, and the tests in `tests/` cover the known ways to forge one. Treat the ignore list as the guarantee: an address on it cannot be banned whatever the log says.
+- **Other databases are not covered.** The official `postgres` image does not log the client address by default, and MySQL, Redis and ClickHouse are not read at all.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s supabase/utils/fail2ban/tests
+```
+
+## Remove
+
+```bash
+sudo systemctl disable --now supabase-db-authlog
+sudo rm /etc/systemd/system/supabase-db-authlog.service /usr/local/sbin/supabase-db-authlog \
+        /etc/fail2ban/jail.d/supabase-db.local /etc/fail2ban/filter.d/supabase-db.conf \
+        /etc/logrotate.d/supabase-db-auth
+sudo systemctl daemon-reload && sudo fail2ban-client reload
+```
