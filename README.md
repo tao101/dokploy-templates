@@ -4,6 +4,8 @@ A collection of production-ready Docker Compose templates I use and open-source 
 
 Every template is **fully standalone** — config files are embedded inline in the compose file using Docker Compose `configs:`, so you just paste the compose + env into Dokploy and deploy. No external file mounts needed.
 
+**Before you deploy or change a deployment, read [`AI-DEPLOYMENT-ISSUES.md`](AI-DEPLOYMENT-ISSUES.md)**: the problems real deployments of these templates ran into (deploys that served errors, settings found in a penetration test, firewall and pooler traps), with causes, fixes and checks. It is written for AI coding agents and works as a checklist for people.
+
 ## What's Included
 
 | Directory | What it deploys | Docs |
@@ -39,6 +41,8 @@ Every template follows the same rules:
 
 ## Deploys and downtime
 
+The incidents behind this section, with measurements, are in [`AI-DEPLOYMENT-ISSUES.md`](AI-DEPLOYMENT-ISSUES.md#deploys-that-caused-errors).
+
 Dokploy deploys a Compose service with `docker compose up -d`. For each service whose image or settings changed, Compose stops the old container and then starts the new one, so that service does not answer in between. A deploy that changes nothing recreates nothing.
 
 - **These stacks run one container per service.** Every template here except the Trigger.dev Stack gives each container a fixed name, so two copies cannot run side by side. A deploy that changes the container in front (Kong, the Trigger.dev webapp or its registry, Baserow's Caddy, the PostHog proxy) interrupts requests until the new container passes its health check. Deploy in a quiet period and one stack at a time.
@@ -71,6 +75,7 @@ Dokploy deploys a Compose service with `docker compose up -d`. For each service 
 ## Directory Structure
 
 ```
+├── AI-DEPLOYMENT-ISSUES.md                  # Deployment problems, causes, fixes and checks
 ├── SERVER-SETUP.md                          # Server prep (run first)
 ├── supabase/
 │   ├── README.md                            # Full Supabase guide
