@@ -1,0 +1,194 @@
+# Deployment issues: read this before you deploy
+
+Problems that real deployments built from these templates ran into, what caused each one, how it was fixed, and how to check for it. It is written for AI coding agents that deploy or change a deployment on Dokploy, and it works as a checklist for people too.
+
+Each entry has the same parts: **what happened**, **cause**, **fix**, **check**. The numbers are from measurements on those deployments.
+
+## Rules in short
+
+1. Never deploy an app with several replicas by plain `docker compose up -d`. Start the new containers beside the old ones, wait for their health check, then stop the old ones ([1](#1-every-deploy-served-errors-and-search-engines-indexed-them)).
+2. `deploy.update_config` (`order: start-first`) does nothing under plain Compose. It works only when the file is deployed as a Swarm stack ([2](#2-the-rolling-update-setting-did-nothing)).
+3. One host name, one router. A router you write in labels and the one the Domains tab creates must not compete without a priority ([3](#3-a-second-router-for-the-same-domain)).
+4. Old and new builds must not answer side by side without a plan for their script files ([4](#4-old-and-new-builds-answering-together)).
+5. Test a deploy with two builds that differ and several probes at once. A test between identical builds, or with one probe, shows nothing ([5](#5-a-deploy-test-that-could-not-fail)).
+6. Treat auth, storage, redirect and sign-up settings of Supabase as part of the deployment and check them against the list in [Configuration found in a penetration test](#configuration-found-in-a-penetration-test).
+7. Before you close a port or block addresses, log who uses it ([17](#17-closing-a-port-cut-off-a-writer-nobody-knew-about)).
+
+## Deploys that caused errors
+
+### 1. Every deploy served errors, and search engines indexed them
+
+**What happened.** Every production deploy of a web app with two replicas caused about 40 seconds of 503 and 404 answers, and pages that were already open lost their JavaScript files. Googlebot crawled during those windows, so search results picked up the error pages and had to be crawled again.
+
+**Cause.** Dokploy deployed the Compose service with `docker compose up -d`. For a service whose image changed, Compose stops the old container before it starts the new one, and it does that for all replicas together. For a while no healthy container served the app: 503 while the old containers shut down, then 404 until the new ones were ready.
+
+**Fix.** A rollout script replaced `up -d` as the last step of the Dokploy deploy command:
+
+- Start the new containers next to the old ones: `docker compose up -d --no-deps --no-recreate --scale <service>=<old + new> <service>`.
+- Wait until every new container passes its Docker health check. If one never does, remove the new containers and keep the old ones serving, so a broken build never goes live.
+- Take the old containers out of rotation (their health check also fails once a marker file such as `/tmp/drain` exists, and Traefik skips containers that are not healthy), let in-flight requests finish, then stop them.
+- Dokploy accepts a custom deploy command only when every chained step starts with `docker compose` (otherwise: "Chained commands must strictly start with 'docker compose '"). So the script runs as a one-off Compose service: `docker compose run --rm -T --no-deps rollout`, an image with the Docker CLI, the host's Docker socket and the checkout mounted read-only.
+- The app's containers must have no fixed `container_name`, and the app needs a health check: Traefik sends requests to a container that has no health check at all, ready or not.
+
+**Measured.** Before: 16 failed requests in 11 seconds on staging. After, with this rollout together with serving the previous build's script files from a shared volume (see [4](#4-old-and-new-builds-answering-together)), over two deploys each: 0 of 11,438 requests on staging and 0 of 16,356 on production. The very first switch in production dropped about 170 requests once, because the containers it replaced predated the fix and could not be drained. On three other Compose apps, the old `up -d` deploy failed every request for about 5 seconds; with the rollout, 0.
+
+**Check.** Run a probe during a deploy (see [5](#5-a-deploy-test-that-could-not-fail)). Any 502, 503 or 404 on a page that normally answers 200 is this problem. The rollout alone still leaves the script-file gap of [4](#4-old-and-new-builds-answering-together); release windows can go only once both are fixed and measured.
+
+### 2. The rolling-update setting did nothing
+
+**What happened.** The compose file had `deploy.update_config.order: start-first`, which reads like a zero-downtime setting, and deploys still had the outage in [1](#1-every-deploy-served-errors-and-search-engines-indexed-them).
+
+**Cause.** `deploy.update_config` (and the rest of the `deploy:` rolling-update keys) applies only to Docker Swarm (`docker stack deploy`, a Dokploy **Stack**, or a Dokploy application, which runs as a Swarm service). Plain Compose ignores it without a warning.
+
+**Fix.** Use the rollout from [1](#1-every-deploy-served-errors-and-search-engines-indexed-them) for Compose services. Keep `update_config` only in files deployed as a Swarm stack, such as [`trigger-external-dbs/trigger-webapp-docker-compose.yml`](trigger-external-dbs/trigger-webapp-docker-compose.yml).
+
+**Check.** If a compose file has `update_config` and Dokploy deploys it with plain `docker compose` (compose type Docker Compose, not Stack), the setting is decoration.
+
+### 3. A second router for the same domain
+
+**What happened.** The app's compose file declared its own Traefik router (with compression and the health-checked service). The Dokploy **Domains** tab created a second router for the same host, without a health check. Requests went to whichever router Traefik picked.
+
+**Cause.** Two routers with the same rule and the same default priority: nothing defines which one answers.
+
+**Fix.** Give your own router a `priority` above the default (the default is the length of the rule, a few dozen for a `Host(...)` rule). The Domains router becomes the fallback, which is also useful when your labels are missing. A related trap: two containers of one service that declare the same router with different settings (an old and a new container during a rollout, after a label was changed) make Traefik drop that router while both run.
+
+**Check.** Traefik's dashboard or API lists the routers per host; one host should have one active router, or a clear priority order.
+
+### 4. Old and new builds answering together
+
+**What happened.** Even with the rollout, for about 15 seconds per deploy, 15 to 16 page loads got a 404 for a script file. On Swarm apps with a rolling update, 8 and 5 page loads per deploy did the same (11 to 13 second windows).
+
+**Cause.** Each build names its script files after their content. While old and new containers both pass their health check, they share the router, so a page rendered by the new build can ask an old container for a file it does not have, and the other way round. A rolling update of a Swarm service (one copy at a time) has the same overlap.
+
+**Fix.** Measured options:
+
+- **One router per rollout (Compose).** Put a number that rises with every rollout (the time of the rollout) into the router, service and middleware names, and use it as the router `priority`. The new containers take every request the moment they are healthy; the old ones get none. Measured: 0 to 1 page loads per deploy (the page fetched in the instant of the switch).
+- **Serve both builds' files.** Every container serves the files of both builds: from a shared volume that the release step fills before the rollout (all replicas on one server), or by asking the sibling containers of the service for a file it does not have (replicas on several servers, found through Swarm's `tasks.<service>` DNS name).
+- **Update all Swarm copies at once.** For a Swarm service with start-first, set the update parallelism to 0 (all copies together). Measured with three probes at once: 5 of 2,371 page loads, all within about one second at the switch. This needs room for every copy twice; it is not possible when placement allows one copy per server and there are as many copies as servers (then start-first has nowhere to put the new copy, and the update must be stop-first).
+- Sticky sessions in Traefik would keep a visitor on one container; not measured.
+
+**Check.** See [5](#5-a-deploy-test-that-could-not-fail): the probe must report two different sets of script names, and none of them may answer 404.
+
+### 5. A deploy test that could not fail
+
+**What happened.** Several deploy tests reported "0 failed" while the problem in [4](#4-old-and-new-builds-answering-together) was there.
+
+**Cause.**
+
+- The two builds were identical, so every container had every file. A rebuild of unchanged code can be identical because of the Docker build cache or a fixed build id.
+- One probe sent one request at a time. On a service with no other traffic, a single probe saw no failure during a deploy between two different builds; three probes at once on the next such deploy saw 31 of 2,601 page loads fail. Why the single probe missed it was not established; use several.
+
+**Fix.** Probe on the server against the local proxy (`https://127.0.0.1` with the site's host name), so the CDN cache does not hide anything. Every 0.25 seconds fetch a page and **every** script file its HTML names, from three or more probes at once. Make the builds differ (change the letter case of a public build-time value such as a URL host, or set and clear a build id) and restore the value after the test.
+
+**Check.** The probe's result must show two different sets of script names. If it shows one, the test proved nothing.
+
+## Configuration found in a penetration test
+
+A penetration test of an app running on the Supabase template (before these fixes were in it) found the problems below. They are settings, not application code, so they come with the deployment. The template now ships the fixes; existing deployments need them applied by hand.
+
+### 6. Six-digit codes could be guessed without a limit
+
+**Cause.** GoTrue (Supabase Auth) does no per-address rate limiting unless `GOTRUE_RATE_LIMIT_HEADER` names a header that carries the client address, and it skips the limit when that header is empty. Email codes also stayed valid for 24 hours (`GOTRUE_MAILER_OTP_EXP` unset). With a known email address, every code could be tried.
+
+**Fix (in the template).** Kong runs one `pre-function` plugin that works out the client address and caps code checks per address and per account, plus a ceiling on failed link checks for the whole site, and passes the address to GoTrue as `X-Sb-Client-Ip` (`GOTRUE_RATE_LIMIT_HEADER: "X-Sb-Client-Ip"`). `MAILER_OTP_EXP` defaults to 3600 seconds. Behind Cloudflare, `CF-Connecting-IP` is believed only when the connection comes from an address in `KONG_TRUSTED_IPS`. Your own servers go in `SB_OWN_EGRESS_IPS`, so a server-side app does not exhaust one address's limit for all its users; such an app should send the end user's address in `x-forwarded-client-ip`.
+
+**Check.** Too many wrong codes from one address, or for one account, must get 429.
+
+### 7. The redirect allow-list let a login token leave the site
+
+**Cause.** `ADDITIONAL_REDIRECT_URLS` (GoTrue's `GOTRUE_URI_ALLOW_LIST`) included the Supabase host itself and `localhost`. A password-reset link could therefore return to a file in public storage that an attacker had uploaded, and the token in the link went to that file's script.
+
+**Fix.** List only the app's own pages. No storage host, no `localhost` in production, and no wildcard that covers either.
+
+**Check.** A reset or magic link with `redirect_to` set to the storage host must fall back to the site URL.
+
+### 8. Storage served active content from the API's own site
+
+**Cause.** A public bucket accepted SVG uploads, and storage answered without `X-Content-Type-Options: nosniff` or a restrictive Content-Security-Policy, so an SVG (or HTML) file ran script on the API's site.
+
+**Fix (in the template).** Kong adds `nosniff` to every storage answer and `Content-Security-Policy: sandbox` to everything that is not a passive type (images other than SVG, PDF, JSON, audio, video, fonts). Limit each bucket's allowed MIME types and file paths as well.
+
+**Check.** Fetch an uploaded SVG: it must carry the sandbox policy.
+
+### 9. Phone sign-up created accounts without verification
+
+**Cause.** Phone sign-up was enabled with auto-confirm, and no SMS provider was configured, so anyone got a signed-in account with any phone number.
+
+**Fix (in the template).** `ENABLE_PHONE_SIGNUP` and `ENABLE_PHONE_AUTOCONFIRM` default to false, as do anonymous users. Turn them on only with a working SMS provider and a reason.
+
+### 10. Edge functions answered without a token
+
+**Cause.** Token verification for edge functions was switched off.
+
+**Fix (in the template).** `FUNCTIONS_VERIFY_JWT=true`. A function that must be public checks its own caller instead.
+
+### 11. The admin screen was reachable from the internet
+
+**Cause.** Studio (password protected) was published on a public host name next to the API.
+
+**Fix.** Put Studio behind an access layer (Cloudflare Access, a VPN or an IP allow-list) in addition to its password. The API gateway has to stay public, but only the API paths.
+
+### 12. The server answered around the CDN
+
+**Cause.** The sites sat behind Cloudflare, but the server answered on ports 80 and 443 to anyone. A direct connection could send a made-up `CF-Connecting-IP` header, which matters wherever that header decides a rate limit.
+
+**Fix.** Accept new connections on 80 and 443 only from Cloudflare's published ranges (`https://www.cloudflare.com/ips-v4` and `/ips-v6`) and from your own servers. On a Docker host:
+
+- IPv4 traffic to a published port is forwarded to the container, so the rule belongs in the `DOCKER-USER` chain and must match the original port (`-m conntrack --ctorigdstport 443`). Never flush `DOCKER-USER`: fail2ban and other tools keep their jumps there. Use your own chain and jump to it.
+- IPv6 traffic to a published port usually reaches `docker-proxy` on the host, so it needs a rule in `ip6tables INPUT`.
+- Cover UDP 443 too (HTTP/3).
+- Every host name on that server must then be proxied by Cloudflare; a DNS-only name, and its certificate, stop working.
+- Log and count first, enforce later, and keep a timed automatic revert while you test.
+
+**Check.** A direct `curl --resolve <host>:443:<server address>` from outside must fail; the same URL through Cloudflare must answer as before.
+
+### 13. DNS, mail and TLS settings
+
+Found missing on the domain: DMARC (and SPF was soft, `~all`), CAA, DNSSEC (signing on at the DNS provider but no DS record at the registrar), HSTS on subdomains and an HTTPS redirect on some host names. One record pointed to a server that no longer existed. Older TLS cipher suites were accepted; removing single suites needs a paid Cloudflare plan.
+
+**Fix.** Strict SPF (`-all`), DMARC with reports, TLS reporting, MTA-STS, CAA, the DS record at the registrar, HSTS, and delete records that point at nothing.
+
+### 14. The app's image optimiser fetched any URL
+
+**Cause.** The web app's image optimiser accepted remote images from any host, so it could be used to fetch internal addresses. This is app configuration (`images.remotePatterns` in Next.js), but it ships with every deploy.
+
+**Fix.** Allow only your own storage hosts.
+
+## Found while fixing the deployments
+
+### 15. Database ports open to the internet
+
+Some tools outside the server need the database, so those deployments published the Postgres and pooler ports on a public address (`DB_BIND_ADDRESS`) instead of the template's loopback default. Nothing limited how often a password could be tried there.
+
+**Fix.** [`supabase/utils/fail2ban/`](supabase/utils/fail2ban/): a collector reads failed logins from the database and pooler logs and bans an address after three wrong logins in ten minutes. Over IPv6, `docker-proxy` hides the client address, so a ban cannot work there; close those ports over IPv6. After an upgrade of Postgres or the pooler, repeat the three-wrong-passwords test: a changed log format makes the collector blind without an error.
+
+### 16. The pooler logged in to another app's database
+
+**Cause.** On a server with several Supabase stacks on `dokploy-network`, the name `db` answers for every stack's database. The pooler looked up `db` and sometimes reached the wrong one; logins failed at random, and each database logged failed logins from the other stacks' poolers.
+
+**Fix (in the template).** The pooler uses `${CONTAINER_PREFIX}-db`. On an existing stack also update the pooler's stored tenant (`update _supavisor.tenants set db_host = '<prefix>-db' where db_host = 'db'`), because it is written only on first start, then recreate only the pooler.
+
+### 17. Closing a port cut off a writer nobody knew about
+
+**What happened.** A database port was restricted to the addresses of the only known reader. A website on another host also wrote to that database through the port; its writes were refused for 28 minutes before a log rule showed the refused connections.
+
+**Fix.** Before you close a port, add a rule that logs and counts new connections, and read who connects over at least a day. Keep the log rule after you restrict the port. A table's "last updated" time in MySQL `information_schema` can be cached for 24 hours; read it after `set session information_schema_stats_expiry=0`.
+
+### 18. Config changes that do not take effect
+
+- **Kong.** Compose does not recreate Kong when only its inline config changes. Change `SB_KONG_CONFIG_REV` with every config change.
+- **Dokploy's own server.** Dokploy passes compose and environment base64-encoded in one argument, which the kernel caps at 131,072 bytes; past that a deploy fails with `spawn E2BIG`. Keep the two encoded together under about 118,000 bytes, roughly 88 KB of plain text. Shorten the file (for example with [`supabase/utils/minify-compose.py`](supabase/utils/minify-compose.py)). Remote servers do not have this limit.
+- **Database function rights.** Supabase's default privileges grant `EXECUTE` to `anon` and `authenticated` by name, so `revoke ... from public` does not remove them, and a function that is dropped and created again gets them back. Check the grants after every migration that recreates functions.
+- **CDN cache.** Cloudflare keeps storage answers with the old headers until they expire; test header changes at the origin.
+
+## Before and after a deploy
+
+- [ ] The deploy starts new containers beside the old ones, or the service runs one container and you deploy in a quiet period.
+- [ ] Every web container has a health check.
+- [ ] One router per host name, or a clear priority.
+- [ ] A plan for the other build's script files during the overlap.
+- [ ] Probed with two different builds and three or more probes at once.
+- [ ] Auth settings: rate-limit header, code lifetime, redirect list, phone and anonymous sign-up, edge-function tokens.
+- [ ] Storage answers carry `nosniff` and the sandbox policy.
+- [ ] Admin screens are not public; the origin answers only the CDN.
+- [ ] Ports you close were logged first.
