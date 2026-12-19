@@ -159,7 +159,7 @@ Files are stored on disk (`STORAGE_BACKEND: file`). `GLOBAL_S3_BUCKET` is the di
 - **`POSTGRES_DIRECT_PORT`, `POOLER_SESSION_PORT`, `POOLER_PROXY_PORT_TRANSACTION`** are host ports. Change them when another Postgres or Supavisor on the same host uses them. A high, non-default port for the direct connection keeps mass scanners away, but it is not a security control.
 - **`PGRST_DB_SCHEMAS`.** `storage` is a protected schema and is not exposed through REST (upstream self-hosted v0.7.0).
 - **`API_EXTERNAL_URL`** is the public URL of the Auth service including `/auth/v1`. It is the `iss` claim of issued tokens and the base of OAuth callback URLs (`<API_EXTERNAL_URL>/callback`). Changing it on a running deployment changes the `iss` of new tokens: update clients that validate `iss` at the same time.
-- **`SITE_URL` / `ADDITIONAL_REDIRECT_URLS`**: your application and its exact redirect URLs, comma separated. Mobile deep links go here too (`myapp://auth-callback`). Not the Supabase host, not `localhost`.
+- **`SITE_URL` / `ADDITIONAL_REDIRECT_URLS`**: your application and its exact redirect URLs, comma separated. Mobile deep links go here too (`myapp://auth-callback`). Kong never lets a redirect to such a scheme carry tokens (it goes to `SB_TOKEN_REDIRECT_FALLBACK`, default `SITE_URL`), so the app must use PKCE (`flowType: 'pkce'`) and exchange the `?code=`. Not the Supabase host, not `localhost`.
 - **`MAILER_OTP_EXP` / `MAILER_OTP_LENGTH`**: lifetime in seconds and length (6 to 10) of email codes.
 - **`SB_OWN_EGRESS_IPS`, `SB_RL_*`**: README, "Security hardening".
 - **`SMTP_*`**: your own provider (SES, Postmark, Mailgun, ...). Auth mail is not sent without it.
