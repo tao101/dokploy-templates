@@ -224,6 +224,7 @@ Compose does not recreate the Kong container when only the embedded config text 
 | Setting | Default here | Why |
 |---------|--------------|-----|
 | `SITE_URL`, `ADDITIONAL_REDIRECT_URLS` | your app, exact URLs | Auth redirects users, with their tokens, to any URL on this list. Never list the Supabase host itself, `localhost`, or a wildcard host in production: a page an attacker can put on a listed origin (a file in a public bucket, a local port) receives the session. |
+| `SB_TOKEN_REDIRECT_FALLBACK` | `SITE_URL` | Where Kong sends an auth redirect to a non-http(s) URL (a mobile app scheme) that would carry tokens. Any app can register a scheme. Mobile apps must use PKCE: their `?code=` links pass unchanged. |
 | `ENABLE_PHONE_SIGNUP`, `ENABLE_PHONE_AUTOCONFIRM` | `false` | Phone sign-up without an SMS provider, with autoconfirm, creates confirmed accounts for anyone. Turn on only with a provider configured. |
 | `FUNCTIONS_VERIFY_JWT` | `true` | With `false` every edge function is public. A function that must be called without a JWT (a webhook) needs its own check of a shared secret or signature. |
 | `ENABLE_EMAIL_AUTOCONFIRM` | `false` | Keep it off: with it on, anyone can register an address they do not own. |

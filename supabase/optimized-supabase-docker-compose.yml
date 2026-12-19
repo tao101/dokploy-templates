@@ -168,6 +168,12 @@ configs:
                kong.response.set_header('Content-Security-Policy', [[sandbox; script-src 'none'; object-src 'none'; base-uri 'none']])
              end
            end
+           local to = kong.response.get_header('location')
+           local st = kong.response.get_status()
+           if type(to) == 'string' and st >= 300 and st < 400 and to:find('^%a[%w+.-]*:') and not to:lower():find('^https?://')
+             and to:find('_token=', 1, true) then
+             kong.response.set_header('location', [=[$$SB_TOKEN_REDIRECT_FALLBACK]=])
+           end
            if not kong.ctx.plugin.vg then return end
            local loc = kong.response.get_header('location')
            if kong.response.get_status() >= 400 or (type(loc) == 'string' and loc:find('[?&#]error=')) then
@@ -1488,8 +1494,10 @@ services:
       SB_RL_PASSWORD_PER_ACCOUNT_10M: "${SB_RL_PASSWORD_PER_ACCOUNT_10M:-100}"
       SB_RL_SIGNIN_PER_IP_1M: "${SB_RL_SIGNIN_PER_IP_1M:-150}"
       SB_RL_OTP_PER_ACCOUNT_1H: "${SB_RL_OTP_PER_ACCOUNT_1H:-10}"
+      # Where an app-scheme redirect that carries tokens is sent instead (header_filter above).
+      SB_TOKEN_REDIRECT_FALLBACK: "${SB_TOKEN_REDIRECT_FALLBACK:-${SITE_URL}}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "0e3c457d29"
+      SB_KONG_CONFIG_REV: "c58f3a6e19"
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 1m
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
