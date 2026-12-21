@@ -197,7 +197,9 @@ A later test of another app on the same template found these. Two are fixed in t
 
 **Fix (in the template).** Kong refuses bearer tokens with a `client_id` claim everywhere except the OAuth endpoints, logout and reads of `/auth/v1/user` (README, "What Kong enforces"). In the app, refuse a validated token that carries `client_id` wherever you accept a session (cookie or bearer).
 
-**Check.** A token with a `client_id` claim (a forged one is enough, Kong decides before the signature is checked) must get `403 oauth_client_token_not_allowed` on `/rest/v1/`, and a normal sign-in must still read data.
+**Fix (app, Realtime).** Kong cannot see the token Realtime receives inside the websocket messages; a client token still joined private channels and received database changes there. Refuse it in the database: in the private-channel policy on `realtime.messages`, and with a restrictive `SELECT` policy on every table Realtime publishes.
+
+**Check.** A token with a `client_id` claim (a forged one is enough, Kong decides before the signature is checked) must get `403 oauth_client_token_not_allowed` on `/rest/v1/`, and a normal sign-in must still read data. For Realtime you need a correctly signed token with a `client_id` claim: it must not join a private channel or receive database changes.
 
 ### 20. One sign-in code opened several sessions
 

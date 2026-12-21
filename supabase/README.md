@@ -193,6 +193,8 @@ Accounts are compared without case, spaces or `+`. On these endpoints a JSON bod
 
 **OAuth client tokens stay with their client.** When the OAuth server is on (`GOTRUE_OAUTH_SERVER_ENABLED`), Auth signs the tokens it issues to third-party clients like any session token, so PostgREST, Storage, GraphQL, Realtime and Edge Functions would accept them as the user, whatever scope the user approved. Kong refuses any bearer token with a `client_id` claim with `403` and `error_code: oauth_client_token_not_allowed`, except on `/auth/v1/oauth/*`, `/auth/v1/logout` and reads of `/auth/v1/user` (which a resource server uses to validate the token). Ordinary sign-in tokens carry no `client_id` and are not affected. Your app's own sign-in check should refuse such tokens too, so a client token cannot act as a web session.
 
+Realtime is not covered: it reads the access token from the websocket messages, which Kong never sees. With the OAuth server on, refuse client tokens in the database, where Realtime authorises: in the `SELECT` policy on `realtime.messages` for private channels, and with a restrictive `SELECT` policy such as `USING (coalesce(auth.jwt() ->> 'client_id', '') = '')` on every table in the `supabase_realtime` publication.
+
 ### Trade-offs
 
 - **An account can be locked out of code verification for 10 minutes.** Anyone who knows a user's email can use up that user's 10 attempts. That is the price of a 6-digit code not being guessable: at 10 tries per 10 minutes an attacker gets 60 guesses out of 1,000,000 during the hour a code lives.
