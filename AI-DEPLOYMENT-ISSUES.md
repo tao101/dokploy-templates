@@ -13,7 +13,7 @@ Each entry has the same parts: **what happened**, **cause**, **fix**, **check**.
 5. Test a deploy with two builds that differ and several probes at once. A test between identical builds, or with one probe, shows nothing ([5](#5-a-deploy-test-that-could-not-fail)).
 6. Treat auth, storage, redirect and sign-up settings of Supabase as part of the deployment and check them against the list in [Configuration found in a penetration test](#configuration-found-in-a-penetration-test).
 7. Before you close a port or block addresses, log who uses it ([17](#17-closing-a-port-cut-off-a-writer-nobody-knew-about)).
-8. Publish no port you do not need. `ports: - "4005"` publishes to every address of the host, and Docker's rules come before the host firewall; use `expose` for anything reached through the proxy ([22](#22-a-backup-panel-on-a-random-public-port)).
+8. Publish no port you do not need. `ports: - "4005"` publishes to every address of the host, IPv6 included, and Docker's rules come before the host firewall; use `expose` for anything reached through the proxy ([22](#22-a-backup-panel-on-a-random-public-port), [23](#23-database-ports-that-the-firewall-closed-only-over-ipv4)).
 9. If a client can join a Realtime channel with the public key, anyone can. Use private channels with a policy on `realtime.messages` ([21](#21-anyone-could-publish-to-a-realtime-channel)).
 
 ## Deploys that caused errors
@@ -229,7 +229,17 @@ A later test of another app on the same template found these. Two are fixed in t
 
 **Check.** `docker ps --format '{{.Names}} {{.Ports}}'` lists no `0.0.0.0` mapping except the ones you meant to publish.
 
-### 23. Database functions that trusted a NULL
+### 23. Database ports that the firewall closed only over IPv4
+
+**What happened.** A database server published its ports on a public address and kept them private with `DOCKER-USER` rules, for IPv4 and IPv6. From an outside IPv6 address, Postgres, Redis, ClickHouse, MinIO and Electric still answered.
+
+**Cause.** A port published on `0.0.0.0` is also published on `[::]`. With IPv6 forwarding off, Docker serves the IPv6 side through `docker-proxy`, a host process: the packets go through `INPUT`, which had no rules, and never reach `DOCKER-USER`.
+
+**Fix.** Publish on a private address. Where that is not possible, apply the same allow-list in `ip6tables` `INPUT` for the published ports (`trigger-external-dbs/server-setup-dbs.md`, section 6).
+
+**Check.** `ss -ltnp | grep docker-proxy` shows what listens on `[::]`; probe each port with `nc -6` from an address outside the allow-list.
+
+### 24. Database functions that trusted a NULL
 
 **What happened.** A `SECURITY DEFINER` function read the caller's team role into a variable and refused the call with `IF v_role NOT IN ('owner', 'administrator')`. For a caller with no row on the team the role is `NULL`, `NULL NOT IN (...)` is `NULL` and not true, so the check passed and any signed-in user could change roles in any team.
 
