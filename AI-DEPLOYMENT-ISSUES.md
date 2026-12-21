@@ -209,7 +209,7 @@ A later test of another app on the same template found these. Two are fixed in t
 
 **Check.** Send the same valid code eight times at once: exactly one `200`.
 
-**Follow-up: the refusal must suit a browser.** Email links open `GET /auth/v1/verify` in a browser. A JSON `403` for the second click left people on an error page on the API host. A repeated GET now gets a `303` to the site URL with `#error=access_denied&error_code=otp_expired`, as Auth itself does. The target is the server's own `SB_SITE_URL`, never the request's `redirect_to`, which would be an open redirect. Check: open one link twice within 10 seconds. The second visit lands on the site with that fragment.
+**Follow-up: the refusal must suit a browser.** Email links open `GET /auth/v1/verify` in a browser. A JSON `403` for the second click left people on an error page on the API host. A repeated GET now gets a `303` to the site URL with `#error=access_denied&error_code=otp_expired`, as Auth itself does. The target is the server's own `SB_SITE_URL`, never the request's `redirect_to`, which would be an open redirect. This needs `SITE_URL` to be an https URL without spaces, a query or a fragment; any other value keeps the JSON `403`. Check: open one link twice within 10 seconds. The second visit lands on the site with that fragment.
 
 ### 21. Anyone could publish to a Realtime channel
 
