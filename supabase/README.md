@@ -189,6 +189,10 @@ Accounts are compared without case, spaces or `+`. On these endpoints a JSON bod
 
 **Storage responses.** Every `/storage/v1` response gets `X-Content-Type-Options: nosniff`. Unless the content type is passive (`image/*`, `video/*`, `audio/*`, `font/*`, `application/pdf`, `application/json`, never a type ending in `+xml` such as `image/svg+xml`), it also gets `Content-Security-Policy: sandbox; script-src 'none'; object-src 'none'; base-uri 'none'`. An uploaded HTML or SVG file opened from your API host can then no longer run script in that origin. SVGs in `<img>` tags still render. Hosting a website out of a storage bucket stops working; serve sites from somewhere else.
 
+**One code, one session.** GoTrue v2.199 and v2.200 let simultaneous checks of the same email code or link all succeed, so one code could open several sessions at once. Kong lets the first `/auth/v1/verify` of a code or token hash through and refuses repeats of it for 10 seconds with `403` and `error_code: otp_expired`, the answer Auth gives for a used code. A wrong code is a different code and is not affected.
+
+**OAuth client tokens stay with their client.** When the OAuth server is on (`GOTRUE_OAUTH_SERVER_ENABLED`), Auth signs the tokens it issues to third-party clients like any session token, so PostgREST, Storage, GraphQL, Realtime and Edge Functions would accept them as the user, whatever scope the user approved. Kong refuses any bearer token with a `client_id` claim with `403` and `error_code: oauth_client_token_not_allowed`, except on `/auth/v1/oauth/*`, `/auth/v1/logout` and reads of `/auth/v1/user` (which a resource server uses to validate the token). Ordinary sign-in tokens carry no `client_id` and are not affected. Your app's own sign-in check should refuse such tokens too, so a client token cannot act as a web session.
+
 ### Trade-offs
 
 - **An account can be locked out of code verification for 10 minutes.** Anyone who knows a user's email can use up that user's 10 attempts. That is the price of a 6-digit code not being guessable: at 10 tries per 10 minutes an attacker gets 60 guesses out of 1,000,000 during the hour a code lives.
