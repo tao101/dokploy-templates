@@ -166,8 +166,8 @@ configs:
              if type(tk) == 'string' and tk ~= '' and #tk <= 1024 and dict then
                local ok, err = dict:add('vt:' .. (who or '') .. ':' .. ngx.md5(tk), true, 10)
                if not ok and err == 'exists' then
-                 local site = '$$SB_SITE_URL'
-                 if method == 'GET' and site:match('^https://[%w%.%-]+') == site then
+                 local site = [=[$$SB_SITE_URL]=]
+                 if method == 'GET' and site:find('^https://[%w%[]') and not site:find('[%s#?]') then
                    return kong.response.exit(303, nil, { Location = site .. '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired', ['Cache-Control'] = 'no-store' })
                  end
                  return kong.response.exit(403, { code = 403, error_code = 'otp_expired', msg = 'Token has expired or is invalid' })
@@ -1536,7 +1536,7 @@ services:
       # Where an app-scheme redirect that carries tokens is sent instead (header_filter above).
       SB_TOKEN_REDIRECT_FALLBACK: "${SB_TOKEN_REDIRECT_FALLBACK:-${SITE_URL}}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "d72a5c18e9"
+      SB_KONG_CONFIG_REV: "81f4b6d2c3"
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 1m
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
