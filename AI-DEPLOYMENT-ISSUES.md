@@ -195,7 +195,7 @@ A later test of another app on the same template found these. Two are fixed in t
 
 **Cause.** Auth signs OAuth client tokens with the same key and `aud` as a sign-in; the only difference is a `client_id` claim. Scopes are enforced only by the resource server that asks for them.
 
-**Fix (in the template).** Kong refuses bearer tokens with a `client_id` claim everywhere except the OAuth endpoints, logout and reads of `/auth/v1/user` (README, "What Kong enforces"). In the app, refuse a validated token that carries `client_id` wherever you accept a session (cookie or bearer).
+**Fix (in the template).** Kong refuses tokens with a `client_id` claim in the `Authorization` or `apikey` header everywhere except the OAuth endpoints, logout and reads of `/auth/v1/user` (README, "What Kong enforces"). In the app, refuse a validated token that carries `client_id` wherever you accept a session (cookie or bearer).
 
 **Fix (app, Realtime).** Kong cannot see the token Realtime receives inside the websocket messages; a client token still joined private channels and received database changes there. Refuse it in the database: in the private-channel policy on `realtime.messages`, and with a restrictive `SELECT` policy on every table Realtime publishes.
 
