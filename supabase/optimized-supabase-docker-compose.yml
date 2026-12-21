@@ -153,11 +153,21 @@ configs:
                if seen('vg', 3600) >= num('$$SB_RL_VERIFY_FAILED_GLOBAL_1H', 300) then return deny() end
                kong.ctx.plugin.vg = true
              end
-             local tk = vf and (vf.token_hash or vf.token)
-             if method == 'GET' then tk = ngx.req.get_uri_args().token end
+             local tk = vf and vf.token_hash
+             if type(tk) ~= 'string' or tk == '' then tk = vf and vf.token end
+             if method == 'GET' then
+               local q, qe = ngx.req.get_uri_args()
+               tk = q.token
+               if qe or type(tk) == 'table' then
+                 return kong.response.exit(400, { code = 400, error_code = 'validation_failed', msg = 'Invalid query string' })
+               end
+             end
              if type(tk) == 'string' and tk ~= '' and #tk <= 1024 and dict then
-               if not dict:add('vt:' .. (who or '') .. ':' .. ngx.md5(tk), true, 10) then
+               local ok, err = dict:add('vt:' .. (who or '') .. ':' .. ngx.md5(tk), true, 10)
+               if not ok and err == 'exists' then
                  return kong.response.exit(403, { code = 403, error_code = 'otp_expired', msg = 'Token has expired or is invalid' })
+               elseif not ok then
+                 return kong.response.exit(503, { code = 503, error_code = 'unexpected_failure', msg = 'Try again later.' })
                end
              end
            elseif up == '/token' and method == 'POST' then
@@ -1520,7 +1530,7 @@ services:
       # Where an app-scheme redirect that carries tokens is sent instead (header_filter above).
       SB_TOKEN_REDIRECT_FALLBACK: "${SB_TOKEN_REDIRECT_FALLBACK:-${SITE_URL}}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "5b0d3f8c21"
+      SB_KONG_CONFIG_REV: "c82f5e17b6"
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 1m
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
