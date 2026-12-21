@@ -322,7 +322,7 @@ If your application calls Auth from its own servers (SSR, server actions, worker
 
 ```env
 # IPv4 addresses and IPv6 /64 prefixes, comma separated
-SB_OWN_EGRESS_IPS=203.0.113.7,2a01:4f8:c014:160e::/64
+SB_OWN_EGRESS_IPS=203.0.113.7,2001:db8:1:2::/64
 ```
 
 Details: [Calls from your own servers](README.md#calls-from-your-own-servers-x-forwarded-client-ip).
