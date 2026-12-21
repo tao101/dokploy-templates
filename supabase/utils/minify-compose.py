@@ -11,7 +11,8 @@ On a remote server the env file does not count, but Dokploy writes its own copy
 of the compose (Traefik labels and a network added to every service, about 7 KB
 more for this stack) as base64 inside one shell command of about 10 KB. Past
 the same cap the deploy fails with `/bin/bash: Argument list too long`. Keep
-the compose under REMOTE_BUDGET bytes for a remote server.
+the compose under REMOTE_BUDGET bytes for a remote server, and pass --target remote
+to check against that budget instead of the panel-server one.
 
 This script removes comment-only lines:
   - YAML comments in the compose file itself
@@ -82,6 +83,8 @@ def main():
     parser.add_argument('-o', '--output', help='write the minified compose here')
     parser.add_argument('--env', help='env file deployed with the compose (counts toward the limit)')
     parser.add_argument('-v', '--verbose', action='store_true', help='list dropped comment lines')
+    parser.add_argument('--target', choices=('local', 'remote'), default='local',
+                        help='where the stack is deployed: on the panel server (local, the default) or on a remote server')
     args = parser.parse_args()
 
     with open(args.compose) as handle:
@@ -105,11 +108,17 @@ def main():
     print(f'compose: {len(original.encode())} -> {len(small.encode())} bytes ({len(dropped)} comment lines dropped from embedded configs, {len(top)} YAML comment lines)')
     print(f'base64(compose) + base64(env): {before} as is, {after} minified; limit {LIMIT}, keep under {BUDGET}')
     print(f'compose alone, for a remote server: {len(original.encode())} as is, {len(small.encode())} minified; keep under {REMOTE_BUDGET}')
-    if after > BUDGET or len(small.encode()) > REMOTE_BUDGET:
-        print('Too large even when minified: shorten the env file comments or move config out of the compose.'
-              if after > BUDGET else 'Too large for a remote server even when minified: move config out of the compose.')
+    if args.target == 'remote':
+        size_as_is, size_min, budget = len(original.encode()), len(small.encode()), REMOTE_BUDGET
+        too_large = 'Too large for a remote server even when minified: move config out of the compose.'
+    else:
+        size_as_is, size_min, budget = before, after, BUDGET
+        too_large = 'Too large even when minified: shorten the env file comments or move config out of the compose.'
+    print(f'checked against the {args.target} budget ({budget})')
+    if size_min > budget:
+        print(too_large)
         return 1
-    if before > BUDGET or len(original.encode()) > REMOTE_BUDGET:
+    if size_as_is > budget:
         print('Over the budget as is: deploy the minified file.' if args.output else 'Over the budget as is: rerun with -o to write the minified file.')
     return 0
 

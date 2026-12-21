@@ -527,7 +527,7 @@ in the Studio SQL editor, which should return `postgres`.
 
 ## Deploy size limit (`spawn E2BIG`)
 
-Dokploy sends the compose file and the env file to the server in one command, base64-encoded. On the server that runs the Dokploy panel itself, that command is a single process argument and Linux caps it at 131072 bytes. Past that, the deployment fails with `spawn E2BIG` in the Dokploy log before any container is touched. On a remote server the env file does not count, but Dokploy's own copy of the compose (about 7 KB larger, with its Traefik labels and networks) goes into one command of the same size limit; past it the deploy fails with `/bin/bash: Argument list too long`. Keep the compose under about 83 KB there. `utils/minify-compose.py` reports both limits.
+Dokploy sends the compose file and the env file to the server in one command, base64-encoded. On the server that runs the Dokploy panel itself, that command is a single process argument and Linux caps it at 131072 bytes. Past that, the deployment fails with `spawn E2BIG` in the Dokploy log before any container is touched. On a remote server the env file does not count, but Dokploy's own copy of the compose (about 7 KB larger, with its Traefik labels and networks) goes into one command of the same size limit; past it the deploy fails with `/bin/bash: Argument list too long`. Keep the compose under about 83 KB there. `utils/minify-compose.py --target remote` checks it.
 
 This compose embeds all of its config files, so it is close to the limit by nature. That is why the compose and env files have almost no comments (they are in [`TEMPLATE-NOTES.md`](TEMPLATE-NOTES.md)). Keep `base64(compose) + base64(env)` under 118000 bytes:
 
