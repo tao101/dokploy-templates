@@ -81,6 +81,22 @@ configs:
            end
            kong.service.request.clear_header('x-forwarded-client-ip')
            if ip then kong.service.request.set_header('x-sb-client-ip', ip) end
+           local function cid(v)
+             local jwtp = type(v) == 'string' and #v < 16384 and v:gsub('^%s*[Bb][Ee][Aa][Rr][Ee][Rr]%s+', ''):match('^%s*[%w_%-]+%.([%w_%-]+)%.')
+             if not jwtp then return false end
+             jwtp = jwtp:gsub('%-', '+'):gsub('_', '/')
+             local raw = ngx.decode_base64(jwtp .. string.rep('=', (4 - #jwtp % 4) % 4))
+             local cl = raw and require('cjson.safe').decode(raw)
+             return type(cl) == 'table' and type(cl.client_id) == 'string' and cl.client_id ~= ''
+           end
+           if cid(hdr('authorization')) or cid(hdr('apikey')) then
+             local p = kong.request.get_path():gsub('/+', '/')
+             if #p > 1 and p:sub(-1) == '/' then p = p:sub(1, -2) end
+             local m = kong.request.get_method()
+             if not (p:sub(1, 15) == '/auth/v1/oauth/' or p == '/auth/v1/logout' or (p == '/auth/v1/user' and (m == 'GET' or m == 'HEAD' or m == 'OPTIONS'))) then
+               return kong.response.exit(403, { code = 403, error_code = 'oauth_client_token_not_allowed', msg = 'This token belongs to a connected app and only works with that app.' })
+             end
+           end
            local svc = kong.router.get_service()
            if not (svc and type(svc.name) == 'string' and svc.name:sub(1, 7) == 'auth-v1') then return end
            local up = (ngx.var.upstream_uri or ''):gsub('%?.*', ''):gsub('/+', '/')
@@ -130,12 +146,30 @@ configs:
            if up == '/verify' and method ~= 'OPTIONS' then
              if ip and count('vi:' .. ip, 600) > num('$$SB_RL_VERIFY_PER_IP_10M', 30) then return deny() end
              local who
-             if method == 'POST' then who = account(fields()) end
+             local vf = method == 'POST' and fields() or nil
+             if vf then who = account(vf) end
              if who then
                if count('ve:' .. who, 600) > num('$$SB_RL_VERIFY_PER_ACCOUNT_10M', 10) then return deny() end
              else
                if seen('vg', 3600) >= num('$$SB_RL_VERIFY_FAILED_GLOBAL_1H', 300) then return deny() end
                kong.ctx.plugin.vg = true
+             end
+             local tk = vf and vf.token_hash
+             if type(tk) ~= 'string' or tk == '' then tk = vf and vf.token end
+             if method == 'GET' then
+               local q, qe = ngx.req.get_uri_args()
+               tk = q.token
+               if qe or type(tk) == 'table' then
+                 return kong.response.exit(400, { code = 400, error_code = 'validation_failed', msg = 'Invalid query string' })
+               end
+             end
+             if type(tk) == 'string' and tk ~= '' and #tk <= 1024 and dict then
+               local ok, err = dict:add('vt:' .. (who or '') .. ':' .. ngx.md5(tk), true, 10)
+               if not ok and err == 'exists' then
+                 return kong.response.exit(403, { code = 403, error_code = 'otp_expired', msg = 'Token has expired or is invalid' })
+               elseif not ok then
+                 return kong.response.exit(503, { code = 503, error_code = 'unexpected_failure', msg = 'Try again later.' })
+               end
              end
            elseif up == '/token' and method == 'POST' then
              local q, qe = ngx.req.get_uri_args()
@@ -1497,7 +1531,7 @@ services:
       # Where an app-scheme redirect that carries tokens is sent instead (header_filter above).
       SB_TOKEN_REDIRECT_FALLBACK: "${SB_TOKEN_REDIRECT_FALLBACK:-${SITE_URL}}"
       # Change this whenever kong_config changes: Compose does not recreate Kong for config-only edits.
-      SB_KONG_CONFIG_REV: "c58f3a6e19"
+      SB_KONG_CONFIG_REV: "3fb860d2e7"
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 1m
       KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k

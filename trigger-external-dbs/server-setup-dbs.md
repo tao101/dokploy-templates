@@ -106,12 +106,22 @@ If the two servers share no private network and you have to use a public address
    for port in 5432 6379 3000 8123 9000; do
      sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport $port --ctdir ORIGINAL ! -s WEBAPP_IP -j DROP
    done
+   ```
+
+   A port published on `0.0.0.0` is also published on `[::]`. When the server has an IPv6 address
+   and IPv6 forwarding is off (the default), Docker serves that side through its userland proxy, a
+   host process behind `INPUT` that `DOCKER-USER` never sees. Close it there too. Replace
+   `WEBAPP_IPV6_PREFIX` (for example `2001:db8:1:2::/64`), or remove the whole
+   `! -s WEBAPP_IPV6_PREFIX` if the webapp connects over IPv4 only:
+
+   ```bash
+   sudo ip6tables -I INPUT -p tcp -m multiport --dports 5432,6379,3000,8123,9000,9001 ! -s WEBAPP_IPV6_PREFIX -j DROP
    # keep the rules across reboots
    sudo apt-get install -y iptables-persistent && sudo netfilter-persistent save
    ```
 
-3. Check from a machine that is **not** the webapp server: `nc -zv -w 3 <DB_SERVER_IP> 5432` must
-   time out, for every port.
+3. Check from a machine that is **not** the webapp server, over both protocols: `nc -zv -w 3
+   <DB_SERVER_IP> 5432` and `nc -6 -zv -w 3 <DB_SERVER_IPV6> 5432` must time out, for every port.
 
 ## 7. Verify
 

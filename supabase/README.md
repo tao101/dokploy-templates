@@ -189,6 +189,12 @@ Accounts are compared without case, spaces or `+`. On these endpoints a JSON bod
 
 **Storage responses.** Every `/storage/v1` response gets `X-Content-Type-Options: nosniff`. Unless the content type is passive (`image/*`, `video/*`, `audio/*`, `font/*`, `application/pdf`, `application/json`, never a type ending in `+xml` such as `image/svg+xml`), it also gets `Content-Security-Policy: sandbox; script-src 'none'; object-src 'none'; base-uri 'none'`. An uploaded HTML or SVG file opened from your API host can then no longer run script in that origin. SVGs in `<img>` tags still render. Hosting a website out of a storage bucket stops working; serve sites from somewhere else.
 
+**One code, one session.** GoTrue v2.199 and v2.200 let simultaneous checks of the same email code or link all succeed, so one code could open several sessions at once. Kong lets the first `/auth/v1/verify` of a code or token hash through and refuses repeats of it for 10 seconds with `403` and `error_code: otp_expired`, the answer Auth gives for a used code. A wrong code is a different code and is not affected.
+
+**OAuth client tokens stay with their client.** When the OAuth server is on (`GOTRUE_OAUTH_SERVER_ENABLED`), Auth signs the tokens it issues to third-party clients like any session token, so PostgREST, Storage, GraphQL, Realtime and Edge Functions would accept them as the user, whatever scope the user approved. Kong refuses any token with a `client_id` claim in the `Authorization` or `apikey` header with `403` and `error_code: oauth_client_token_not_allowed`, except on `/auth/v1/oauth/*`, `/auth/v1/logout` and reads of `/auth/v1/user` (which a resource server uses to validate the token). Ordinary sign-in tokens carry no `client_id` and are not affected. Your app's own sign-in check should refuse such tokens too, so a client token cannot act as a web session.
+
+Realtime is not covered: it reads the access token from the websocket messages, which Kong never sees. With the OAuth server on, refuse client tokens in the database, where Realtime authorises: in the `SELECT` policy on `realtime.messages` for private channels, and with a restrictive `SELECT` policy such as `USING (coalesce(auth.jwt() ->> 'client_id', '') = '')` on every table in the `supabase_realtime` publication.
+
 ### Trade-offs
 
 - **An account can be locked out of code verification for 10 minutes.** Anyone who knows a user's email can use up that user's 10 attempts. That is the price of a 6-digit code not being guessable: at 10 tries per 10 minutes an attacker gets 60 guesses out of 1,000,000 during the hour a code lives.
@@ -200,7 +206,7 @@ Accounts are compared without case, spaces or `+`. On these endpoints a JSON bod
 
 When your app server (SSR, server actions, workers) calls Auth for a user, Kong sees the server's address, and all your users would share one per-address bucket. So:
 
-1. List the public egress addresses of your servers in `SB_OWN_EGRESS_IPS`: IPv4 addresses and IPv6 `/64` prefixes in any valid notation (`2001:db8::/64` works), comma separated with or without spaces, for example `203.0.113.7, 2a01:4f8:c014:160e::/64`. Callers on the Docker network count as your own servers without being listed.
+1. List the public egress addresses of your servers in `SB_OWN_EGRESS_IPS`: IPv4 addresses and IPv6 `/64` prefixes in any valid notation (`2001:db8::/64` works), comma separated with or without spaces, for example `203.0.113.7, 2001:db8:1:2::/64`. Callers on the Docker network count as your own servers without being listed.
 2. Requests from those addresses get **no per-address limit** unless they carry the end user's address in the `x-forwarded-client-ip` header. Send it on every Auth call made on behalf of a user:
 
    ```ts
@@ -521,7 +527,7 @@ in the Studio SQL editor, which should return `postgres`.
 
 ## Deploy size limit (`spawn E2BIG`)
 
-Dokploy sends the compose file and the env file to the server in one command, base64-encoded. On the server that runs the Dokploy panel itself, that command is a single process argument and Linux caps it at 131072 bytes. Past that, the deployment fails with `spawn E2BIG` in the Dokploy log before any container is touched. Remote servers are not affected.
+Dokploy sends the compose file and the env file to the server in one command, base64-encoded. On the server that runs the Dokploy panel itself, that command is a single process argument and Linux caps it at 131072 bytes. Past that, the deployment fails with `spawn E2BIG` in the Dokploy log before any container is touched. On a remote server the env file does not count, but Dokploy's own copy of the compose (about 7 KB larger, with its Traefik labels and networks) goes into one command of the same size limit; past it the deploy fails with `/bin/bash: Argument list too long`. Keep the compose under about 83 KB there. `utils/minify-compose.py --target remote` checks it.
 
 This compose embeds all of its config files, so it is close to the limit by nature. That is why the compose and env files have almost no comments (they are in [`TEMPLATE-NOTES.md`](TEMPLATE-NOTES.md)). Keep `base64(compose) + base64(env)` under 118000 bytes:
 

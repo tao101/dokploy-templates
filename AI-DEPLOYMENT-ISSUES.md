@@ -13,6 +13,8 @@ Each entry has the same parts: **what happened**, **cause**, **fix**, **check**.
 5. Test a deploy with two builds that differ and several probes at once. A test between identical builds, or with one probe, shows nothing ([5](#5-a-deploy-test-that-could-not-fail)).
 6. Treat auth, storage, redirect and sign-up settings of Supabase as part of the deployment and check them against the list in [Configuration found in a penetration test](#configuration-found-in-a-penetration-test).
 7. Before you close a port or block addresses, log who uses it ([17](#17-closing-a-port-cut-off-a-writer-nobody-knew-about)).
+8. Publish no port you do not need. `ports: - "4005"` publishes to every address of the host, IPv6 included, and Docker's rules come before the host firewall; use `expose` for anything reached through the proxy ([22](#22-a-backup-panel-on-a-random-public-port), [23](#23-database-ports-that-the-firewall-closed-only-over-ipv4)).
+9. If a client can join a Realtime channel with the public key, anyone can. Use private channels with a policy on `realtime.messages` ([21](#21-anyone-could-publish-to-a-realtime-channel)).
 
 ## Deploys that caused errors
 
@@ -179,9 +181,73 @@ Some tools outside the server need the database, so those deployments published 
 ### 18. Config changes that do not take effect
 
 - **Kong.** Compose does not recreate Kong when only its inline config changes. Change `SB_KONG_CONFIG_REV` with every config change.
-- **Dokploy's own server.** Dokploy passes compose and environment base64-encoded in one argument, which the kernel caps at 131,072 bytes; past that a deploy fails with `spawn E2BIG`. Keep the two encoded together under about 118,000 bytes, roughly 88 KB of plain text. Shorten the file (for example with [`supabase/utils/minify-compose.py`](supabase/utils/minify-compose.py)). Remote servers do not have this limit.
+- **Dokploy's own server.** Dokploy passes compose and environment base64-encoded in one argument, which the kernel caps at 131,072 bytes; past that a deploy fails with `spawn E2BIG`. Keep the two encoded together under about 118,000 bytes, roughly 88 KB of plain text. Shorten the file (for example with [`supabase/utils/minify-compose.py`](supabase/utils/minify-compose.py)). Remote servers have a limit too, on the compose alone: Dokploy writes its own copy of the file there (with a Traefik label set and a network added to every service, about 7 KB more for the Supabase stack) base64-encoded inside one shell command of about 10 KB, and past 131,072 bytes the deploy stops right after `File 'docker-compose.yml' created` with `/bin/bash: Argument list too long` in the panel log. The environment does not count there. Keep a Supabase compose for a remote server under about 83 KB: the templates fit only after `minify-compose.py --target remote`, which checks that limit.
 - **Database function rights.** Supabase's default privileges grant `EXECUTE` to `anon` and `authenticated` by name, so `revoke ... from public` does not remove them, and a function that is dropped and created again gets them back. Check the grants after every migration that recreates functions.
 - **CDN cache.** Cloudflare keeps storage answers with the old headers until they expire; test header changes at the origin.
+
+## Found in the second penetration test
+
+A later test of another app on the same template found these. Two are fixed in the template's gateway; the others are app or deployment choices that the template cannot make for you.
+
+### 19. AI assistant tokens worked as the user's full session
+
+**What happened.** The app let users connect AI assistants through Auth's OAuth server. A token issued to an assistant, approved for the `email` scope only, was accepted by PostgREST and by the app's own dashboard as if the user had signed in.
+
+**Cause.** Auth signs OAuth client tokens with the same key and `aud` as a sign-in; the only difference is a `client_id` claim. Scopes are enforced only by the resource server that asks for them.
+
+**Fix (in the template).** Kong refuses tokens with a `client_id` claim in the `Authorization` or `apikey` header everywhere except the OAuth endpoints, logout and reads of `/auth/v1/user` (README, "What Kong enforces"). In the app, refuse a validated token that carries `client_id` wherever you accept a session (cookie or bearer).
+
+**Fix (app, Realtime).** Kong cannot see the token Realtime receives inside the websocket messages; a client token still joined private channels and received database changes there. Refuse it in the database: in the private-channel policy on `realtime.messages`, and with a restrictive `SELECT` policy on every table Realtime publishes.
+
+**Check.** A token with a `client_id` claim (a forged one is enough, Kong decides before the signature is checked) must get `403 oauth_client_token_not_allowed` on `/rest/v1/`, and a normal sign-in must still read data. For Realtime you need a correctly signed token with a `client_id` claim: it must not join a private channel or receive database changes.
+
+### 20. One sign-in code opened several sessions
+
+**What happened.** Eight simultaneous checks of one emailed code returned up to seven sessions. Auth (v2.199, still in v2.200) marks the code used only after it has issued a session.
+
+**Fix (in the template).** Kong passes the first `/auth/v1/verify` of a code or link and refuses repeats for 10 seconds.
+
+**Check.** Send the same valid code eight times at once: exactly one `200`.
+
+### 21. Anyone could publish to a Realtime channel
+
+**What happened.** The app subscribed to public channels named after a team. With only the public anon key, anyone could join such a channel and broadcast messages to every member listening on it.
+
+**Cause.** Public channels have no access check. Row security filters database changes, not the channel.
+
+**Fix (app).** Join with `supabase.channel(name, { config: { private: true } })` and add a `SELECT` policy on `realtime.messages` that checks `realtime.topic()` against what the user may read (for example a function under the user's own row security). Add no `INSERT` policy unless clients must broadcast. The `postgres` role can create these policies.
+
+**Watch out.** Private channels need today's partition of `realtime.messages`. Realtime creates partitions when it connects to the tenant; an instance that has been idle for days can lack them, and the first join then fails with `MissingPartition` until the client retries. Clients should retry a failed join.
+
+**Check.** A signed-in user outside the team and an anon-key client must get `Unauthorized` when joining; a member must still receive database changes.
+
+### 22. A backup panel on a random public port
+
+**What happened.** A backup tool's compose had `ports: - "4005"`. Docker published it on a random high port on every address of the host, next to the proxied host name. The panel's unauthenticated endpoints answered there, with `Access-Control-Allow-Origin: *`, and its sign-in told apart unknown emails.
+
+**Cause.** A port entry without an address binds to `0.0.0.0`, and Docker's rules run before UFW.
+
+**Fix.** Use `expose` for anything the proxy reaches. Put admin panels (backup tools, Studio, database consoles) behind an access layer as well as their own login.
+
+**Check.** `docker ps --format '{{.Names}} {{.Ports}}'` lists no `0.0.0.0` mapping except the ones you meant to publish.
+
+### 23. Database ports that the firewall closed only over IPv4
+
+**What happened.** A database server published its ports on a public address and kept them private with `DOCKER-USER` rules, for IPv4 and IPv6. From an outside IPv6 address, Postgres, Redis, ClickHouse, MinIO and Electric still answered.
+
+**Cause.** A port published on `0.0.0.0` is also published on `[::]`. With IPv6 forwarding off, Docker serves the IPv6 side through `docker-proxy`, a host process: the packets go through `INPUT`, which had no rules, and never reach `DOCKER-USER`.
+
+**Fix.** Publish on a private address. Where that is not possible, apply the same allow-list in `ip6tables` `INPUT` for the published ports (`trigger-external-dbs/server-setup-dbs.md`, section 6).
+
+**Check.** `ss -ltnp | grep docker-proxy` shows what listens on `[::]`; probe each port with `nc -6` from an address outside the allow-list.
+
+### 24. Database functions that trusted a NULL
+
+**What happened.** A `SECURITY DEFINER` function read the caller's team role into a variable and refused the call with `IF v_role NOT IN ('owner', 'administrator')`. For a caller with no row on the team the role is `NULL`, `NULL NOT IN (...)` is `NULL` and not true, so the check passed and any signed-in user could change roles in any team.
+
+**Fix.** Write such checks as `IF v_role IS NULL OR v_role NOT IN (...)`, or raise on `NOT FOUND` right after the `SELECT ... INTO`. Test every guarded function with a caller who has no row.
+
+**Also.** Never decide access from `user_metadata`: users can change it themselves with their own token. Use `app_metadata` or a table.
 
 ## Before and after a deploy
 
@@ -194,3 +260,6 @@ Some tools outside the server need the database, so those deployments published 
 - [ ] Storage answers carry `nosniff` and the sandbox policy.
 - [ ] Admin screens are not public; the origin answers only the CDN.
 - [ ] Ports you close were logged first.
+- [ ] No published port you did not mean to publish; admin panels sit behind an access layer.
+- [ ] OAuth client tokens are refused outside their resource server; one code gives one session.
+- [ ] Realtime channels that carry private data are private, with a policy on `realtime.messages`.
