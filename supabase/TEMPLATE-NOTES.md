@@ -10,7 +10,7 @@ Dokploy writes the compose file and the env file to the server with one shell co
 spawn E2BIG
 ```
 
-The error shows in the Dokploy deployment log before any container is touched, so the running stack is not affected. Stacks deployed to a remote server are sent over SSH and do not hit this limit.
+The error shows in the Dokploy deployment log before any container is touched, so the running stack is not affected. Stacks deployed to a remote server are sent over SSH, where the env file does not count but Dokploy's own copy of the compose does: keep the compose under about 83 KB there (`utils/minify-compose.py` checks both).
 
 The compose embeds every config file (Kong routes, Vector, SQL, the edge runtime main worker), so it is large to begin with. Rules for keeping it deployable:
 
