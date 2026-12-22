@@ -22,7 +22,7 @@ Checked on 2026-12-17. Each directory's guide has the upgrade steps.
 
 | Template | Application | Datastores and supporting images |
 |---|---|---|
-| `supabase/` | Supabase self-hosted 0.8.6 set: Studio 2026.11.30, GoTrue v2.199.0, PostgREST v14.18, Realtime v2.177.1, Storage v1.98.7, edge-runtime v1.79.2, Kong 3.9.5 | Postgres 17.12.0.002, Supavisor 2.10.2, imgproxy v4.0.25, postgres-meta v0.100.1, Logflare 1.56.0, Vector 0.62.0 |
+| `supabase/` | Supabase self-hosted 0.8.7 set: Studio 2026.12.21, GoTrue v2.200.0, PostgREST v14.18, Realtime v2.190.20, Storage v1.112.8, edge-runtime v1.82.0, Kong 3.9.5 | Postgres 17.12.0.002, Supavisor 2.10.2, imgproxy v4.0.25, postgres-meta v0.100.1, Logflare 1.56.0, Vector 0.62.0 |
 | `trigger/` | Trigger.dev v4.8.10 (webapp and supervisor) | Postgres 14.25, Redis 7.4.12, ClickHouse 26.3.77.6, Electric 1.8.1, pgsty/silo 2026-12-07, registry 3.1.4, docker-socket-proxy v0.5.0 |
 | `trigger-external-dbs/` | Trigger.dev v4.8.10 | Postgres 16.16, otherwise as above |
 | `baserow/` | Baserow 3.0.1 | pgvector pg15, Redis 6, Caddy 2.11.7 |

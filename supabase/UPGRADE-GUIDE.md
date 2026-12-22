@@ -1,13 +1,13 @@
 # Upgrading an Existing Supabase Deployment (and removing the JWT secret from the database)
 
-This guide is for deployments that were created from an **older version of these templates** and are running on Dokploy. It upgrades them in place to the current image set (upstream self-hosted v0.8.6, December 2026) and removes the JWT signing secret from Postgres, **without dumping/restoring the database and without losing users, storage objects, or sessions**.
+This guide is for deployments that were created from an **older version of these templates** and are running on Dokploy. It upgrades them in place to the current image set (upstream self-hosted v0.8.7, December 2026) and removes the JWT signing secret from Postgres, **without dumping/restoring the database and without losing users, storage objects, or sessions**.
 
 Repeat the whole procedure once per deployment. Each deployment has its own `CONTAINER_PREFIX`, referred to as `<PREFIX>` below (for example `my-supabase` or `baseloop-supabase`).
 
 ## What the upgrade does
 
 - **Security fix.** Old templates stored `JWT_SECRET` in Postgres as the database setting `app.settings.jwt_secret` and re-injected it on every PostgREST request. Any database role, including `anon` calling a SQL function through the REST API, could read it and forge `service_role` tokens ([supabase/supabase#43513](https://github.com/supabase/supabase/issues/43513)). The new compose never writes it, and a one-shot `db-jwt-reset` job removes it from your existing database on every deploy.
-- **Image bump** to Postgres 17.12.0.002, Kong 3.9.5, GoTrue v2.199.0, PostgREST v14.18, Realtime v2.177.1, Storage v1.98.7, imgproxy v4.0.25 (image moved to `ghcr.io/imgproxy/imgproxy`), postgres-meta v0.100.1, Studio 2026.11.30, Logflare 1.56.0, Vector 0.62.0, edge-runtime v1.79.2, Supavisor 2.10.2.
+- **Image bump** to Postgres 17.12.0.002, Kong 3.9.5, GoTrue v2.200.0, PostgREST v14.18, Realtime v2.190.20, Storage v1.112.8, imgproxy v4.0.25 (image moved to `ghcr.io/imgproxy/imgproxy`), postgres-meta v1.1.1, Studio 2026.12.21, Logflare 1.56.0, Vector 0.62.0, edge-runtime v1.82.0, Supavisor 2.10.6.
 - **Config changes** required by those versions (Kong routes, Vector config, renamed env vars, Realtime entrypoint and clustering variables, imgproxy v4 limits). The env changes are listed in step 3; the rest is inside the compose.
 
 Postgres stays on major version 17 (17.6.1.136 to 17.12.0.002 is a minor upgrade), so the existing data directory is reused as-is. Installed extensions keep their current SQL version and run on the newer libraries; leave them like that if you want to be able to roll back to the previous image, or run `ALTER EXTENSION <name> UPDATE` later for the ones you want to move forward. Auth, Storage, Realtime, Logflare and Supavisor apply their own **forward-only** schema migrations on first boot of the new images; that is normal and takes under a minute.

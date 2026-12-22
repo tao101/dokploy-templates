@@ -326,23 +326,23 @@ Studio can do anything to the project. It is served through Kong's catch-all rou
 ### Services (13 long-running containers + 3 one-shot init jobs)
 
 Image versions track the upstream self-hosted release
-[v0.8.1 (2026-09-09)](https://github.com/supabase/supabase/blob/master/docker/CHANGELOG.md).
+[v0.8.7 (2026-12-21)](https://github.com/supabase/supabase/blob/master/docker/CHANGELOG.md).
 
 | Service | Image | Role |
 |---------|-------|------|
 | **db** | `supabase/postgres:17.12.0.002` | PostgreSQL 17 database |
 | **kong** | `kong/kong:3.9.5` | API gateway / reverse proxy |
-| **auth** | `supabase/gotrue:v2.199.0` | Authentication (GoTrue) |
+| **auth** | `supabase/gotrue:v2.200.0` | Authentication (GoTrue) |
 | **rest** | `postgrest/postgrest:v14.18` | RESTful API (PostgREST) |
-| **realtime** | `supabase/realtime:v2.177.1` | WebSocket subscriptions |
-| **storage** | `supabase/storage-api:v1.98.7` | File storage API |
+| **realtime** | `supabase/realtime:v2.190.20` | WebSocket subscriptions |
+| **storage** | `supabase/storage-api:v1.112.8` | File storage API |
 | **imgproxy** | `ghcr.io/imgproxy/imgproxy:v4.0.25` | Image transformation |
-| **meta** | `supabase/postgres-meta:v0.100.1` | Database metadata API |
-| **studio** | `supabase/studio:2026.11.30-sha-2135b29` | Dashboard UI |
+| **meta** | `supabase/postgres-meta:v1.1.1` | Database metadata API |
+| **studio** | `supabase/studio:2026.12.21-sha-0ceff90` | Dashboard UI |
 | **analytics** | `supabase/logflare:1.56.0` | Log analytics |
 | **vector** | `timberio/vector:0.62.0-alpine` | Log collection |
-| **functions** | `supabase/edge-runtime:v1.79.2` | Deno Edge Functions |
-| **supavisor** | `supabase/supavisor:2.10.2` | Connection pooler |
+| **functions** | `supabase/edge-runtime:v1.82.0` | Deno Edge Functions |
+| **supavisor** | `supabase/supavisor:2.10.6` | Connection pooler |
 
 One-shot jobs that run on every deploy and exit: **db-init** (copies Postgres
 config + generates the self-signed TLS cert on first run), **db-jwt-reset**
