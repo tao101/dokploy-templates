@@ -1513,6 +1513,7 @@ services:
         condition: service_healthy
     environment:
       KONG_DATABASE: "off"
+      KONG_HEADERS: "off"
       KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
       # expressions is required for the /rest/v1/ OpenAPI root route
       KONG_ROUTER_FLAVOR: expressions
