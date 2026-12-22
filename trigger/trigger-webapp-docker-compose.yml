@@ -144,6 +144,8 @@ services:
       ORG_SLACK_INTEGRATION_CLIENT_SECRET: "${ORG_SLACK_INTEGRATION_CLIENT_SECRET:-}"
       # Admin auto-promotion (regex pattern)
       ADMIN_EMAILS: "${ADMIN_EMAILS:-}"
+      # /metrics is served on the public domain and is open to anyone while this is empty
+      TRIGGER_METRICS_AUTH_PASSWORD: "${TRIGGER_METRICS_AUTH_PASSWORD:?required}"
     volumes:
       - "shared-data:/home/node/shared"
     healthcheck:

@@ -28,7 +28,7 @@ Deploy `trigger-dbs-docker-compose.yml` on the DB server first, then the webapp,
 2. Keep every secret, database password, the registry password and the worker token unchanged.
 3. Paste the new compose files and redeploy. Nothing has to change in the environment for the
    version itself (see "Security Defaults" below for the variables that are now required:
-   `WHITELISTED_EMAILS`, and `DBS_BIND_ADDRESS` on the DB server):
+   `WHITELISTED_EMAILS`, `TRIGGER_METRICS_AUTH_PASSWORD`, and `DBS_BIND_ADDRESS` on the DB server):
    - The webapp compose uses the current Run Engine variable names (`COMMON_WORKER_CONCURRENCY_LIMIT`,
      `RUN_ENGINE_MASTER_QUEUE_*`, `RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS`); the old
      `WORKER_CONCURRENCY`, `MASTER_QUEUE_*`, `MARQS_*` names are ignored by this version.
@@ -72,6 +72,8 @@ tested; do not just change the tag.
   the `User` table.
 - **Mark credentials as secret.** A variable saved without "Secret value" can be read back in the
   dashboard by everyone with access to the project, and by every admin.
+- **Metrics need a token.** `/metrics` answers on the public domain. `TRIGGER_METRICS_AUTH_PASSWORD`
+  is required; a scraper sends it as `Authorization: Bearer <value>`.
 - **Magic links only work in the browser that requested them**
   (`MAGIC_LINK_SAME_BROWSER_REQUIRED=true`).
 - **Workers accept no inbound connections.** The supervisor port 8020 is published on
