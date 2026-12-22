@@ -113,7 +113,7 @@ Open the **Environment** tab and make these edits. **Do not** change anything el
 
 | Variable | Change | Why |
 |----------|--------|-----|
-| `API_EXTERNAL_URL` | Append `/auth/v1`, e.g. `https://sb.example.com` becomes `https://sb.example.com/auth/v1` | Upstream v0.7.0 convention. It becomes the `iss` claim of new tokens and the base for OAuth callbacks. Clients that validate `iss`, and OAuth provider redirect URIs, must be updated to match. |
+| `API_EXTERNAL_URL` | Append `/auth/v1` unless the value already ends with it, e.g. `https://sb.example.com` becomes `https://sb.example.com/auth/v1` | Upstream v0.7.0 convention. It becomes the `iss` claim of new tokens and the base for OAuth callbacks. Clients that validate `iss`, and OAuth provider redirect URIs, must be updated to match. |
 | `S3_PROTOCOL_ACCESS_KEY_ID` | Add, value from `openssl rand -hex 16` | New Storage version serves an S3-compatible endpoint at `/storage/v1/s3`; these are its credentials. |
 | `S3_PROTOCOL_ACCESS_KEY_SECRET` | Add, value from `openssl rand -hex 32` | Same. |
 | `IMGPROXY_ENABLE_WEBP_DETECTION` | Rename to `IMGPROXY_AUTO_WEBP` (keep the value) | Upstream renamed it. |

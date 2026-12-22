@@ -486,7 +486,7 @@ rollback; the table below is the summary.
 | Change | What to do |
 |--------|------------|
 | JWT secret removed from the database | Nothing. The `db-jwt-reset` job runs on deploy and resets `app.settings.jwt_secret`. Check its log for `OK: app.settings.jwt_secret is not stored in the database`. If you prefer to do it by hand: `docker exec <prefix>-db psql -U supabase_admin -d postgres -c 'ALTER DATABASE postgres RESET "app.settings.jwt_secret"'`. |
-| `API_EXTERNAL_URL` now ends with `/auth/v1` | Append `/auth/v1` to the existing value. New tokens get this value as their `iss` claim, so update any client that validates `iss`, and update OAuth provider callback URLs if you use social login. |
+| `API_EXTERNAL_URL` now ends with `/auth/v1` | Append `/auth/v1` to the existing value, unless it already ends with it. New tokens get this value as their `iss` claim, so update any client that validates `iss`, and update OAuth provider callback URLs if you use social login. |
 | Studio and postgres-meta connect as `postgres` (was `supabase_admin`) | Objects created from Studio before the upgrade are owned by `supabase_admin`, and `postgres` cannot alter them. Either run the SQL below once, or set `STUDIO_DB_USER=supabase_admin` to keep the old behaviour. |
 | `PGRST_DB_SCHEMAS` default is `public,graphql_public` | `storage` is a protected schema and is no longer exposed over REST by upstream. Add it back only if your app queries `storage.objects` through the REST API. |
 | `IMGPROXY_ENABLE_WEBP_DETECTION` renamed | Use `IMGPROXY_AUTO_WEBP=true`. |
