@@ -15,6 +15,8 @@ Each entry has the same parts: **what happened**, **cause**, **fix**, **check**.
 7. Before you close a port or block addresses, log who uses it ([17](#17-closing-a-port-cut-off-a-writer-nobody-knew-about)).
 8. Publish no port you do not need. `ports: - "4005"` publishes to every address of the host, IPv6 included, and Docker's rules come before the host firewall; use `expose` for anything reached through the proxy ([22](#22-a-backup-panel-on-a-random-public-port), [23](#23-database-ports-that-the-firewall-closed-only-over-ipv4)).
 9. If a client can join a Realtime channel with the public key, anyone can. Use private channels with a policy on `realtime.messages` ([21](#21-anyone-could-publish-to-a-realtime-channel)).
+10. Give admin rights to single addresses, never to a mail domain ([25](#25-a-whole-mail-domain-was-admin-in-triggerdev)), and mark every credential as secret where the tool offers it ([26](#26-production-secrets-were-readable-in-the-triggerdev-dashboard)).
+11. On the panel server, keep app data that grows out of `/etc/dokploy` ([30](#30-the-nightly-backup-filled-the-disk)).
 
 ## Deploys that caused errors
 
@@ -251,6 +253,88 @@ A later test of another app on the same template found these. Two are fixed in t
 
 **Also.** Never decide access from `user_metadata`: users can change it themselves with their own token. Use `app_metadata` or a table.
 
+## Found in the third penetration test
+
+A test of a company's servers that run Dokploy with these Supabase and Trigger.dev templates. The first entry was the way in; most of the serious findings followed from it.
+
+### 25. A whole mail domain was admin in Trigger.dev
+
+**What happened.** The tester had a mailbox on the company's domain, signed in to the self-hosted Trigger.dev with it, and was admin. An admin can act as any user of the instance. That gave access to every project, and with it the production database password, API keys and tokens stored as environment variables.
+
+**Cause.** `ADMIN_EMAILS` and `WHITELISTED_EMAILS` were set to `.*@company\.com`, as the template's own example suggested. Every mailbox and alias on the domain matched, old and new.
+
+**Fix (in the template).** The examples and guides name single addresses: `(you|colleague)@yourcompany\.com`. The webapp (checked in v4.8.10) compares the pattern with the whole address, so it needs no `^` and `$`. On an existing deployment change both variables, and then check who is admin already: the pattern is read only when an account is created, so taking an address out demotes nobody. `select email from "User" where admin;` lists them; set `admin` to false for the others.
+
+**Check.** Ask for a sign-in link with an address on the domain that is not on the list. It must be refused.
+
+### 26. Production secrets were readable in the Trigger.dev dashboard
+
+**What happened.** Of about 100 production variables, two were marked as secret. All others could be read in plain text in the dashboard.
+
+**Cause.** A variable created without "Secret value" stays readable for everyone with access to the project. Runs and deploys get the value either way, so nothing shows that the setting is missing.
+
+**Fix.** Mark every key, token, password and connection string as secret. For an existing deployment with many variables, set `"isSecret"` to true on their rows in `"EnvironmentVariableValue"`, and save the list of ids first. Then replace the values that were readable: hiding a leaked secret does not make it safe again.
+
+**Check.** The dashboard shows no value for any credential, and a new run still works.
+
+### 27. Metrics answered without a login
+
+**What happened.** `/metrics` of the Trigger.dev webapp was open on the public domain and showed queue names, load and internal details.
+
+**Cause.** The route checks a token only when `TRIGGER_METRICS_AUTH_PASSWORD` is set.
+
+**Fix (in the template).** The variable is required now. A scraper sends it as `Authorization: Bearer <value>`.
+
+**Check.** `curl -s -o /dev/null -w '%{http_code}' https://<trigger-domain>/metrics` prints 401.
+
+### 28. A Postgres extension turned the API into a proxy
+
+**What happened.** The `http` extension was installed in the `public` schema. PostgREST publishes every function in that schema, so `POST /rest/v1/rpc/http_get` made the database server fetch any address, including the cloud provider's metadata service and containers that are not reachable from outside.
+
+**Cause.** `create extension http` without a schema puts its functions in `public`, and Supabase's default privileges let `anon` run them. On this template the public anon key was enough to reach another container.
+
+**Fix.** Drop the extension if nothing uses it. Otherwise keep it outside the schemas listed in `PGRST_DB_SCHEMAS`: `drop extension http; create extension http with schema extensions;` (it cannot be moved with `alter extension`). Callers then write `extensions.http_get(...)`. `pg_net` keeps its functions in the `net` schema, which the API does not publish.
+
+**Check.** `select extname, extnamespace::regnamespace from pg_extension;` lists nothing in `public` that can open files or connections, and `POST /rest/v1/rpc/http_get` answers 404.
+
+### 29. Dokploy signed its sessions with a published secret
+
+**What happened.** A Dokploy installed some time ago signed its login cookies with the default value from its public source code.
+
+**Cause.** Without `BETTER_AUTH_SECRET` or `BETTER_AUTH_SECRET_FILE`, Dokploy falls back to that default and only writes a warning to its log. New installs get their own secret; an update does not add one.
+
+**Fix.** Run Dokploy's own migration, `curl -sSL https://dokploy.com/security/0.29.3.sh | bash` (read the script first). Everyone has to sign in again.
+
+**Check.** `docker service inspect dokploy --format '{{.Spec.TaskTemplate.ContainerSpec.Env}}'` contains `BETTER_AUTH_SECRET_FILE`, and the log has no `DEPRECATED AUTH CONFIG` line.
+
+### 30. The nightly backup filled the disk
+
+**What happened.** The panel's server ran out of disk space. An app had written 64 GB of data into its own folder, and Dokploy copied that to the same disk every night.
+
+**Cause.** Dokploy's web-server backup first copies all of `/etc/dokploy` to a temporary folder and then zips it there, so it needs the space twice. A relative path such as `./data` in a compose file lands in `/etc/dokploy/compose/<app>/code/`, and `../files/` in the `files` folder next to it. The `code` folder is also replaced on a deploy from Git, so data there can be lost.
+
+**Fix.** Use a named volume or an absolute path outside `/etc/dokploy` for anything that grows. The Supabase template keeps its database and storage in `../files/volumes`: run it on a remote server, whose folders are not part of this backup, or keep enough free space on the panel server. That copy is taken while Postgres is writing, so it does not replace a database backup. On a server with a Trigger.dev registry, delete old task images too: every deploy adds one and nothing removes them.
+
+**Check.** On the panel server, `du -xsh /etc/dokploy/compose/*/code /etc/dokploy/compose/*/files | sort -h | tail` shows what each app adds, and `df -h /` has at least twice the total free.
+
+### 31. Security headers and version headers
+
+**What happened.** Panels and web apps answered without HSTS, `nosniff` or a framing policy, so an approval page could be framed by another site on the same domain. Kong sent its exact version with every answer.
+
+**Fix (Kong, in the template).** `KONG_HEADERS: "off"`.
+
+**Fix (Traefik).** Define a `headers` middleware in `/etc/dokploy/traefik/dynamic/` (`stsSeconds`, `contentTypeNosniff`, `customFrameOptionsValue: SAMEORIGIN`) and list it under the `websecure` entry point in `traefik.yml`, so it covers every site. Set `Content-Security-Policy: frame-ancestors 'self'` only on the routers of web pages: Supabase Storage sends a policy of its own, which a global one would replace.
+
+**Check.** `curl -sI https://<host>/` for each host name.
+
+### 32. A port scan from inside showed ports that were closed outside
+
+**What happened.** The report listed Postgres, Redis, ClickHouse and Swarm ports as open to the internet. They were not: the scan ran on a server inside the private network.
+
+**Fix.** Nothing to close, but look at it from both sides. The scan is right that any machine on the private network reaches all of them, so one compromised container host is enough. Limit the ports to the hosts that need them there as well.
+
+**Check.** Probe the public addresses from a machine outside your network, over IPv4 and IPv6 ([23](#23-database-ports-that-the-firewall-closed-only-over-ipv4)).
+
 ## Before and after a deploy
 
 - [ ] The deploy starts new containers beside the old ones, or the service runs one container and you deploy in a quiet period.
@@ -265,3 +349,6 @@ A later test of another app on the same template found these. Two are fixed in t
 - [ ] No published port you did not mean to publish; admin panels sit behind an access layer.
 - [ ] OAuth client tokens are refused outside their resource server; one code gives one session.
 - [ ] Realtime channels that carry private data are private, with a policy on `realtime.messages`.
+- [ ] Admin and sign-in lists name people, not a domain; credentials are marked secret.
+- [ ] `/metrics` and similar pages ask for a token; no extension in `public` can open connections.
+- [ ] Dokploy runs with its own auth secret, and no app on the panel server keeps growing data in `/etc/dokploy`.

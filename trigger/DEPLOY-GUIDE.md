@@ -28,7 +28,7 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
 2. Keep every secret, database password, the registry password and the worker token unchanged.
 3. Paste the new compose files and redeploy. Nothing has to change in the environment for the
    version itself (see "Security Defaults" below for the variables that are now required:
-   `WHITELISTED_EMAILS`):
+   `WHITELISTED_EMAILS` and `TRIGGER_METRICS_AUTH_PASSWORD`):
    - The webapp compose uses the current Run Engine variable names (`COMMON_WORKER_CONCURRENCY_LIMIT`,
      `RUN_ENGINE_MASTER_QUEUE_*`, `RUN_ENGINE_PROCESS_WORKER_QUEUE_DEBOUNCE_MS`); the old
      `WORKER_CONCURRENCY`, `MASTER_QUEUE_*`, `MARQS_*` names are ignored by this version.
@@ -64,9 +64,16 @@ tested; do not just change the tag.
   deploy while one is blank (`required variable ... is missing a value`). Generate each with
   `openssl rand -hex 16`. Existing deployments already have them set.
 - **Sign-in is closed by default.** `WHITELISTED_EMAILS` is required: a regex of the email
-  addresses that may log in, for example `.*@yourcompany\.com`. Without it anyone who reaches the
-  login page can create an account and an organisation on your instance. `ADMIN_EMAILS` (optional)
-  promotes matching users to admin; leave it empty unless you need it.
+  addresses that may log in, for example `(you|colleague)@yourcompany\.com`. Without it anyone who
+  reaches the login page can create an account and an organisation on your instance. `ADMIN_EMAILS`
+  (optional) makes matching users admin when they first sign in. An admin can act as any user and
+  read every environment variable, so name single addresses, never a whole domain. Taking an
+  address out does not demote a user who is already admin: set `admin` to false on their row in
+  the `User` table.
+- **Mark credentials as secret.** A variable saved without "Secret value" can be read back in the
+  dashboard by everyone with access to the project, and by every admin.
+- **Metrics need a token.** `/metrics` answers on the public domain. `TRIGGER_METRICS_AUTH_PASSWORD`
+  is required; a scraper sends it as `Authorization: Bearer <value>`.
 - **Magic links only work in the browser that requested them**
   (`MAGIC_LINK_SAME_BROWSER_REQUIRED=true`).
 - **Workers accept no inbound connections.** The supervisor port 8020 is published on
@@ -343,8 +350,10 @@ ORG_SLACK_INTEGRATION_CLIENT_SECRET=your-client-secret
 ### Admin Auto-Promotion
 
 ```
-ADMIN_EMAILS=.*@yourcompany\.com
+ADMIN_EMAILS=you@yourcompany\.com
 ```
+
+Name single addresses. An admin can open every organisation on the instance.
 
 ### Backups
 

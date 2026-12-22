@@ -1419,7 +1419,7 @@ services:
 
   studio:
     container_name: ${CONTAINER_PREFIX}-studio
-    image: supabase/studio:2026.11.30-sha-2135b29
+    image: supabase/studio:2026.12.21-sha-0ceff90
     init: true
     restart: unless-stopped
     volumes:
@@ -1510,6 +1510,7 @@ services:
         condition: service_healthy
     environment:
       KONG_DATABASE: "off"
+      KONG_HEADERS: "off"
       KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
       # expressions is required for the /rest/v1/ OpenAPI root route
       KONG_ROUTER_FLAVOR: expressions
@@ -1555,7 +1556,7 @@ services:
 
   auth:
     container_name: ${CONTAINER_PREFIX}-auth
-    image: supabase/gotrue:v2.199.0
+    image: supabase/gotrue:v2.200.0
     restart: unless-stopped
     healthcheck:
       test:
@@ -1586,6 +1587,7 @@ services:
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
       GOTRUE_DB_MAX_IDLE_POOL_SIZE: 10
+      GOTRUE_DB_CONN_MAX_IDLE_TIME: 1s
       GOTRUE_DB_MAX_POOL_SIZE: ${GOTRUE_DB_POOL:-15}
 
       GOTRUE_SITE_URL: ${SITE_URL}
@@ -1666,7 +1668,7 @@ services:
   realtime:
     # Realtime derives the tenant id from this name: keep the realtime-dev. prefix.
     container_name: realtime-dev.${CONTAINER_PREFIX}-realtime
-    image: supabase/realtime:v2.177.1
+    image: supabase/realtime:v2.190.20
     # Random Erlang cookie per start (the image ships a fixed one).
     entrypoint: ["/usr/bin/tini", "-s", "-g", "--", "/bin/sh", "-c", "export RELEASE_COOKIE=$${RELEASE_COOKIE:-$$(openssl rand -hex 28)}; exec /app/run.sh \"$$@\"", "--"]
     command: ["/app/bin/server"]
@@ -1719,7 +1721,7 @@ services:
 
   storage:
     container_name: ${CONTAINER_PREFIX}-storage
-    image: supabase/storage-api:v1.98.7
+    image: supabase/storage-api:v1.112.8
     restart: unless-stopped
     volumes:
       - ../files/volumes/storage:/var/lib/storage:z
@@ -1807,7 +1809,7 @@ services:
       start_period: 60s
       start_interval: 5s
     container_name: ${CONTAINER_PREFIX}-meta
-    image: supabase/postgres-meta:v0.100.1
+    image: supabase/postgres-meta:v1.1.1
     init: true
     restart: unless-stopped
     depends_on:
@@ -2123,7 +2125,7 @@ services:
 
   functions:
     container_name: ${CONTAINER_PREFIX}-functions
-    image: supabase/edge-runtime:v1.79.2
+    image: supabase/edge-runtime:v1.82.0
     restart: unless-stopped
     volumes:
       - ../files/volumes/functions:/home/deno/functions:Z
@@ -2163,7 +2165,7 @@ services:
 
   supavisor:
     container_name: ${CONTAINER_PREFIX}-pooler
-    image: supabase/supavisor:2.10.2
+    image: supabase/supavisor:2.10.6
     restart: unless-stopped
     ports:
       - ${DB_BIND_ADDRESS:-127.0.0.1}:${POOLER_SESSION_PORT:-5432}:5432
