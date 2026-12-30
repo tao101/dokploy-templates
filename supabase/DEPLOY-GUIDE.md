@@ -26,11 +26,11 @@ Already running an older version of these templates? Use [`UPGRADE-GUIDE.md`](UP
 You need unique secrets for your deployment. Run these commands on any machine with `openssl`:
 
 ```bash
-# Generate POSTGRES_PASSWORD (32 chars)
-openssl rand -base64 24
+# Generate POSTGRES_PASSWORD (hex only: the / and + of base64 break the connection URIs)
+openssl rand -hex 16
 
-# Generate JWT_SECRET (32 chars)
-openssl rand -base64 24
+# Generate JWT_SECRET (40 chars)
+openssl rand -hex 20
 
 # Generate DASHBOARD_PASSWORD
 openssl rand -base64 24
@@ -38,11 +38,11 @@ openssl rand -base64 24
 # Generate SECRET_KEY_BASE (64-char hex)
 openssl rand -hex 32
 
-# Generate VAULT_ENC_KEY (32 chars)
-openssl rand -base64 24
+# Generate VAULT_ENC_KEY (exactly 32 chars)
+openssl rand -hex 16
 
 # Generate PG_META_CRYPTO_KEY (32 chars)
-openssl rand -base64 24
+openssl rand -hex 16
 
 # Generate S3_PROTOCOL_ACCESS_KEY_ID and S3_PROTOCOL_ACCESS_KEY_SECRET (Storage S3 endpoint)
 openssl rand -hex 16
