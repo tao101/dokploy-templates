@@ -128,8 +128,8 @@ The `.env` files ship with blank secrets. **Fill in every one before deploying**
 You can generate random secrets with:
 
 ```bash
-# 32-char random string
-openssl rand -base64 24
+# 32-char random string (hex, so it is safe in POSTGRES_PASSWORD and connection URIs)
+openssl rand -hex 16
 
 # 64-char random hex string
 openssl rand -hex 32
