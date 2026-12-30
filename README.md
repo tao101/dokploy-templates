@@ -16,6 +16,16 @@ Every template is **fully standalone** — config files are embedded inline in t
 | [`baserow/`](baserow/) | Self-hosted Baserow (no-code database) | [README](baserow/README.md) · [Deploy Guide](baserow/DEPLOY-GUIDE.md) |
 | [`posthog/`](posthog/) | Self-hosted PostHog (35 services) as one compose stack, tuned for a Hetzner CX43 (8 vCPU / 16GB / 160GB) | [README](posthog/README.md) · [Deploy Guide](posthog/DEPLOY-GUIDE.md) |
 
+## Written guides
+
+The reasoning behind these templates, from running them:
+
+- [How I deploy Supabase on Dokploy](https://taoufiqlotfi.com/blog/how-i-deploy-supabase-on-dokploy)
+- [How I upgrade self-hosted Supabase without losing data](https://taoufiqlotfi.com/blog/how-i-upgrade-self-hosted-supabase-without-losing-data)
+- [How I back up and restore self-hosted Supabase](https://taoufiqlotfi.com/blog/how-i-back-up-and-restore-self-hosted-supabase)
+- [Self-hosting Trigger.dev v4 in production](https://taoufiqlotfi.com/blog/self-hosting-trigger-dev-v4-in-production)
+- [Coolify vs Dokploy, running both in production](https://taoufiqlotfi.com/blog/coolify-vs-dokploy-running-both-in-production)
+
 ## Versions
 
 Checked on 2026-12-17. Each directory's guide has the upgrade steps.
