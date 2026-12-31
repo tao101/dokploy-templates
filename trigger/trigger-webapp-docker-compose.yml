@@ -423,6 +423,8 @@ services:
             threshold: 3
         CFG
         exec /entrypoint.sh /tmp/registry.yml
+    volumes:
+      - "registry-data:/var/lib/registry"
     expose:
       - "5000"
     networks:
@@ -500,6 +502,7 @@ volumes:
   clickhouse-data:
   clickhouse-logs:
   minio-data:
+  registry-data:
   shared-data:
 
 networks:

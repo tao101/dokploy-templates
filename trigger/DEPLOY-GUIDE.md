@@ -37,7 +37,10 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
    - The artifacts API gets its own `ARTIFACTS_OBJECT_STORE_*` settings and `minio-init` creates
      the `artifacts` bucket next to `packets`. Without them `POST /api/v1/artifacts` answers 500.
    - Registry 3 no longer reads `/etc/docker/registry/config.yml`; the compose writes its config
-     itself. The `registry-data` volume is reused.
+     itself.
+   - The registry now has a named volume, `registry-data`. Earlier versions of this compose kept the
+     images in an unnamed volume tied to the container, which `docker compose down` or a cleanup of
+     stopped containers loses. The named volume starts empty, so carry the images over (see below).
    - Electric has no volume. `ELECTRIC_IMAGE` is still read if you need to pin another build; the
      `electricsql/electric-temp` workaround from September 2026 is gone, so delete that line from
      your environment.
@@ -47,6 +50,17 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
      space the old tables hold once, after the upgrade:
      `docker exec <prefix>-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --query "DROP TABLE IF EXISTS system.trace_log SYNC"`
      (repeat for the other three).
+   **Keep the task images.** If your registry service has no `volumes:` entry yet, copy the images out
+   before the redeploy and back in after it, on the webapp server:
+
+   ```bash
+   docker cp <prefix>-registry:/var/lib/registry ./registry-backup      # before
+   # redeploy with the new compose, then:
+   docker cp ./registry-backup/. <prefix>-registry:/var/lib/registry/   # after
+   ```
+
+   Skipping this means every task project has to be deployed again before its runs can start on a
+   server that does not have the image yet.
 4. The webapp entrypoint applies the PostgreSQL and ClickHouse migrations on start. Wait for its
    healthcheck, then redeploy each worker.
 5. In each task project run `npx trigger.dev@4.8.10 update`, review the dependency changes and
