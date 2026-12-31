@@ -50,6 +50,7 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
      space the old tables hold once, after the upgrade:
      `docker exec <prefix>-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --query "DROP TABLE IF EXISTS system.trace_log SYNC"`
      (repeat for the other three).
+
    **Keep the task images.** If your registry service has no `volumes:` entry yet, copy the images out
    before the redeploy and back in after it, on the webapp server:
 
@@ -371,15 +372,9 @@ Name single addresses. An admin can open every organisation on the instance.
 
 ### Backups
 
-Set `BACKUP_ENABLED=true` and configure S3 storage:
-
-```
-BACKUP_S3_ENDPOINT=https://s3.amazonaws.com
-BACKUP_S3_BUCKET=my-trigger-backups
-BACKUP_S3_ACCESS_KEY_ID=your-access-key
-BACKUP_S3_SECRET_ACCESS_KEY=your-secret-key
-BACKUP_S3_REGION=us-east-1
-```
+These templates do not include a backup service. Back up at least PostgreSQL yourself: it holds the
+projects, schedules and encrypted environment variables, and the environment variables are only
+readable with the `ENCRYPTION_KEY` from your env file, so keep a copy of that file off the server too.
 
 ## Troubleshooting
 
@@ -450,7 +445,7 @@ BACKUP_S3_REGION=us-east-1
 
 | File | Purpose |
 |------|---------|
-| `trigger-webapp-docker-compose.yml` | Webapp compose (trigger, postgres, redis, clickhouse, electric, minio, registry, backups) |
+| `trigger-webapp-docker-compose.yml` | Webapp compose (trigger, postgres, redis, clickhouse, electric, minio, registry) |
 | `trigger-webapp.env` | Webapp environment with required secret placeholders and tiered hardware tuning |
 | `trigger-worker-docker-compose.yml` | Worker compose (supervisor, docker-proxy) |
 | `trigger-worker.env` | Worker environment with matching secrets and scaling settings |

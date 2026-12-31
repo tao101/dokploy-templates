@@ -492,16 +492,9 @@ Name single addresses. An admin can open every organisation on the instance.
 
 ### Backups
 
-Set in the **dbs** env (`trigger-dbs.env`):
-
-```
-BACKUP_ENABLED=true
-BACKUP_S3_ENDPOINT=https://s3.amazonaws.com
-BACKUP_S3_BUCKET=my-trigger-backups
-BACKUP_S3_ACCESS_KEY_ID=your-access-key
-BACKUP_S3_SECRET_ACCESS_KEY=your-secret-key
-BACKUP_S3_REGION=us-east-1
-```
+These templates do not include a backup service. Back up at least PostgreSQL yourself: it holds the
+projects, schedules and encrypted environment variables, and the environment variables are only
+readable with the `ENCRYPTION_KEY` from your env file, so keep a copy of that file off the server too.
 
 ## Troubleshooting
 
