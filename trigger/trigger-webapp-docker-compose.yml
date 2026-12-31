@@ -4,7 +4,7 @@
 # All configurations are self-contained — no external file mounts needed.
 #
 # Services: trigger (web app), postgres, redis, electric, clickhouse,
-#           registry, minio, minio-init, postgres-backup, redis-backup
+#           registry, minio, minio-init
 #
 # Domain Setup (after deploy):
 #   1. In Dokploy UI, add domain for trigger service -> port 3000 (HTTPS)
@@ -423,6 +423,8 @@ services:
             threshold: 3
         CFG
         exec /entrypoint.sh /tmp/registry.yml
+    volumes:
+      - "registry-data:/var/lib/registry"
     expose:
       - "5000"
     networks:
@@ -500,6 +502,7 @@ volumes:
   clickhouse-data:
   clickhouse-logs:
   minio-data:
+  registry-data:
   shared-data:
 
 networks:

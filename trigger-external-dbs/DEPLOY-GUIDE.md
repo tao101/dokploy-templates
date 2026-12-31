@@ -305,7 +305,7 @@ Redeploy the stack service so the trigger app picks up the correct domain URLs.
 ### 5.5 Verify
 
 - Visit `https://trigger.yourdomain.com` -- you should see the Trigger.dev login page
-- Test registry: `curl -s https://registry.yourdomain.com/v2/` should return `{}`
+- Test registry: `curl -s -o /dev/null -w '%{http_code}' https://registry.yourdomain.com/v2/` should print `401`: the registry is up and asks for a password
 
 ## Step 6: Get Worker Token
 
@@ -318,7 +318,11 @@ docker service logs trigger-webapp_trigger 2>&1 | grep -A15 "Worker Token"
 
 Copy the `TRIGGER_WORKER_TOKEN` value (starts with `tr_wgt_`).
 
-If you don't see the worker token in the logs, you can also find it in the Trigger.dev dashboard under **Settings** -> **Workers**.
+The token is printed only once, on the first start. If the log has already rotated, read it from the shared volume:
+
+```bash
+docker exec <trigger-container-name> cat /home/node/shared/worker_token
+```
 
 ## Step 7: Scale Up Webapp Replicas
 
@@ -428,7 +432,7 @@ Replace `<DB_HOST>` with the DB server's private network address.
 From each worker server, verify it can reach the webapp:
 
 ```bash
-curl -s https://trigger.yourdomain.com/api/v1/health
+curl -s https://trigger.yourdomain.com/healthcheck
 ```
 
 Should return a 200 response.
@@ -448,10 +452,10 @@ Should return a 200 response. If not, check that the supervisor container is run
 From each worker server:
 
 ```bash
-curl -s https://registry.yourdomain.com/v2/
+curl -s -u trigger:<REGISTRY_PASSWORD> https://registry.yourdomain.com/v2/
 ```
 
-Should return `{}`.
+Should return `{}`. Without the password it answers `401`.
 
 ### 10.5 Check Supervisor Logs
 
@@ -492,16 +496,9 @@ Name single addresses. An admin can open every organisation on the instance.
 
 ### Backups
 
-Set in the **dbs** env (`trigger-dbs.env`):
-
-```
-BACKUP_ENABLED=true
-BACKUP_S3_ENDPOINT=https://s3.amazonaws.com
-BACKUP_S3_BUCKET=my-trigger-backups
-BACKUP_S3_ACCESS_KEY_ID=your-access-key
-BACKUP_S3_SECRET_ACCESS_KEY=your-secret-key
-BACKUP_S3_REGION=us-east-1
-```
+These templates do not include a backup service. Back up at least PostgreSQL yourself: it holds the
+projects, schedules and encrypted environment variables, and the environment variables are only
+readable with the `ENCRYPTION_KEY` from your env file, so keep a copy of that file off the server too.
 
 ## Troubleshooting
 

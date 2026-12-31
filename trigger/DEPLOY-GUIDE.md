@@ -37,7 +37,10 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
    - The artifacts API gets its own `ARTIFACTS_OBJECT_STORE_*` settings and `minio-init` creates
      the `artifacts` bucket next to `packets`. Without them `POST /api/v1/artifacts` answers 500.
    - Registry 3 no longer reads `/etc/docker/registry/config.yml`; the compose writes its config
-     itself. The `registry-data` volume is reused.
+     itself.
+   - The registry now has a named volume, `registry-data`. Earlier versions of this compose kept the
+     images in an unnamed volume tied to the container, which `docker compose down` or a cleanup of
+     stopped containers loses. The named volume starts empty, so carry the images over (see below).
    - Electric has no volume. `ELECTRIC_IMAGE` is still read if you need to pin another build; the
      `electricsql/electric-temp` workaround from September 2026 is gone, so delete that line from
      your environment.
@@ -47,6 +50,18 @@ The datastores are part of the webapp compose, so they are upgraded with it; wor
      space the old tables hold once, after the upgrade:
      `docker exec <prefix>-clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --query "DROP TABLE IF EXISTS system.trace_log SYNC"`
      (repeat for the other three).
+
+   **Keep the task images.** If your registry service has no `volumes:` entry yet, copy the images out
+   before the redeploy and back in after it, on the webapp server:
+
+   ```bash
+   docker cp <prefix>-registry:/var/lib/registry ./registry-backup      # before
+   # redeploy with the new compose, then:
+   docker cp ./registry-backup/. <prefix>-registry:/var/lib/registry/   # after
+   ```
+
+   Skipping this means every task project has to be deployed again before its runs can start on a
+   server that does not have the image yet.
 4. The webapp entrypoint applies the PostgreSQL and ClickHouse migrations on start. Wait for its
    healthcheck, then redeploy each worker.
 5. In each task project run `npx trigger.dev@4.8.10 update`, review the dependency changes and
@@ -205,7 +220,7 @@ Redeploy the compose service so the trigger app picks up the correct domain URLs
 ### 3.5 Verify
 
 - Visit `https://trigger.yourdomain.com` - you should see the Trigger.dev login page
-- Test registry: `curl -s https://registry.yourdomain.com/v2/` should return `{}`
+- Test registry: `curl -s -o /dev/null -w '%{http_code}' https://registry.yourdomain.com/v2/` should print `401`: the registry is up and asks for a password
 
 ## Step 4: Get Worker Token
 
@@ -221,7 +236,11 @@ docker logs <trigger-container-name> 2>&1 | grep -A15 "Worker Token"
 
 Copy the `TRIGGER_WORKER_TOKEN` value (starts with `tr_wgt_`).
 
-If you don't see the worker token in the logs, you can also find it in the Trigger.dev dashboard under **Settings** -> **Workers**.
+The token is printed only once, on the first start. If the log has already rotated, read it from the shared volume:
+
+```bash
+docker exec <trigger-container-name> cat /home/node/shared/worker_token
+```
 
 ## Step 5: Prepare the Worker Server
 
@@ -280,7 +299,7 @@ You should see it connect to the webapp and start polling for work.
 From the worker server, verify it can reach the webapp:
 
 ```bash
-curl -s https://trigger.yourdomain.com/api/v1/health
+curl -s https://trigger.yourdomain.com/healthcheck
 ```
 
 Should return a 200 response. This is the public HTTPS endpoint - no special firewall rules needed.
@@ -300,10 +319,10 @@ Should return a 200 response. If not, check that the supervisor container is run
 From the worker server, verify it can pull images:
 
 ```bash
-curl -s https://registry.yourdomain.com/v2/
+curl -s -u trigger:<REGISTRY_PASSWORD> https://registry.yourdomain.com/v2/
 ```
 
-Should return `{}`.
+Should return `{}`. Without the password it answers `401`.
 
 ### 7.4 Check Supervisor Logs
 
@@ -357,15 +376,9 @@ Name single addresses. An admin can open every organisation on the instance.
 
 ### Backups
 
-Set `BACKUP_ENABLED=true` and configure S3 storage:
-
-```
-BACKUP_S3_ENDPOINT=https://s3.amazonaws.com
-BACKUP_S3_BUCKET=my-trigger-backups
-BACKUP_S3_ACCESS_KEY_ID=your-access-key
-BACKUP_S3_SECRET_ACCESS_KEY=your-secret-key
-BACKUP_S3_REGION=us-east-1
-```
+These templates do not include a backup service. Back up at least PostgreSQL yourself: it holds the
+projects, schedules and encrypted environment variables, and the environment variables are only
+readable with the `ENCRYPTION_KEY` from your env file, so keep a copy of that file off the server too.
 
 ## Troubleshooting
 
@@ -436,7 +449,7 @@ BACKUP_S3_REGION=us-east-1
 
 | File | Purpose |
 |------|---------|
-| `trigger-webapp-docker-compose.yml` | Webapp compose (trigger, postgres, redis, clickhouse, electric, minio, registry, backups) |
+| `trigger-webapp-docker-compose.yml` | Webapp compose (trigger, postgres, redis, clickhouse, electric, minio, registry) |
 | `trigger-webapp.env` | Webapp environment with required secret placeholders and tiered hardware tuning |
 | `trigger-worker-docker-compose.yml` | Worker compose (supervisor, docker-proxy) |
 | `trigger-worker.env` | Worker environment with matching secrets and scaling settings |
