@@ -28,7 +28,7 @@ Dokploy installs Docker, Traefik, and its management UI in one command:
 curl -sSL https://dokploy.com/install.sh | sh
 ```
 
-After install, access the Dokploy dashboard at `http://YOUR_SERVER_IP:3000` to create your admin account.
+After install, access the Dokploy dashboard at `http://YOUR_SERVER_IP:3000` to create your admin account. Do it straight away: the first person to open the page creates the admin. To keep others out from the start, allow port 3000 from your IP only in a firewall outside the server (section 12) before you run the installer.
 
 > **Note:** Dokploy installs Docker Engine and configures Traefik as a reverse proxy. You do not need to install Docker separately.
 
@@ -312,7 +312,6 @@ sudo ufw default allow outgoing
 sudo ufw allow ssh comment "SSH access"
 sudo ufw allow 80/tcp comment "HTTP - Traefik/Dokploy"
 sudo ufw allow 443/tcp comment "HTTPS - Traefik/Dokploy"
-sudo ufw allow 3000/tcp comment "Dokploy dashboard"
 sudo ufw --force enable
 ```
 
@@ -320,13 +319,16 @@ What each rule does:
 - `deny incoming` / `allow outgoing` — Default policy: block all inbound, allow all outbound.
 - `ssh` — Allow SSH (port 22). **Critical:** always allow SSH before enabling UFW or you will lock yourself out.
 - `80/tcp` and `443/tcp` — HTTP and HTTPS for Traefik (Dokploy's reverse proxy). Required for Let's Encrypt certificate provisioning and web traffic.
-- `3000/tcp` — Dokploy management dashboard. Restrict this to your IP in production (see below).
 
-**Optional — restrict Dokploy dashboard to your IP:**
+**Port 3000 (Dokploy dashboard): `ufw` cannot restrict it.** Docker publishes this port too, so it stays open to everyone whatever `ufw status` says, even with `ufw deny 3000`. Use these instead:
+
+1. Until the panel has a domain, allow port 3000 from your IP only in a firewall outside the server (for example a Hetzner Cloud Firewall).
+2. Give the panel a domain with HTTPS (**Settings → Instance → Web Server**), log in through it, then stop publishing the port:
 
 ```bash
-sudo ufw delete allow 3000/tcp
-sudo ufw allow from YOUR_IP to any port 3000 comment "Dokploy dashboard - restricted"
+sudo docker service update --publish-rm "published=3000,target=3000,mode=host" dokploy
+# to get it back:
+# sudo docker service update --publish-add published=3000,target=3000,mode=host dokploy
 ```
 
 **Only 80, 443 and SSH should be reachable from the internet** (plus 3000 until the Dokploy panel has its own domain; restrict or close it afterwards). None of the templates in this repository needs another public port.
@@ -337,7 +339,7 @@ sudo ufw allow from YOUR_IP to any port 3000 comment "Dokploy dashboard - restri
 > 2. If another server has to reach it, publish it on a private address only: `"127.0.0.1:5432:5432"` or `"10.0.0.3:5432:5432"`. The templates do this through `DB_BIND_ADDRESS` (Supabase), `DBS_BIND_ADDRESS` (Trigger.dev databases) and `SUPERVISOR_BIND_ADDRESS` (Trigger.dev worker).
 > 3. Add a firewall outside the server (for example a Hetzner Cloud Firewall) that allows 80, 443 and SSH only. It is the one layer Docker cannot bypass.
 >
-> Check from another machine, not from the server itself: `nc -zv -w 3 YOUR_SERVER_IP 5432` must time out. On the server, `docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E '0\.0\.0\.0|\[::\]'` lists every port published on all interfaces; only Traefik's 80/443 (and 3000 for the panel) should appear.
+> Check from another machine, not from the server itself: `nc -zv -w 3 YOUR_SERVER_IP 5432` must time out. On the server, `docker ps --format '{{.Names}}\t{{.Ports}}' | grep -- '->'` lists the ports containers publish, and `docker service ls --format '{{.Name}}\t{{.Ports}}' | grep -- '->'` the ones Swarm services publish through the ingress network, which `docker ps` does not show. Apart from `127.0.0.1` and private addresses, only Traefik's 80/443 (and 3000 until you close it) should appear.
 
 ### Unattended Security Updates
 
@@ -381,14 +383,26 @@ This jail watches SSH only. If a Supabase stack on the server publishes its data
 
 ```bash
 printf 'PasswordAuthentication no
-PermitRootLogin no
+PermitRootLogin prohibit-password
 MaxAuthTries 3
 AllowAgentForwarding no
 X11Forwarding no
 ClientAliveInterval 300
 ClientAliveCountMax 2
-' | sudo tee /etc/ssh/sshd_config.d/hardening.conf
-sudo systemctl reload sshd
+' | sudo tee /etc/ssh/sshd_config.d/00-hardening.conf
+sudo rm -f /etc/ssh/sshd_config.d/hardening.conf   # name used by earlier versions of this guide
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+- **The file name matters.** SSH reads these files in alphabetical order and keeps the first value it finds. Cloud images can ship a `50-cloud-init.conf` with `PasswordAuthentication yes`, which wins over a file named `hardening.conf`: password logins stay on, without an error.
+- **`PermitRootLogin prohibit-password`** allows root with a key only. Dokploy connects to remote servers over SSH as `root` unless you set another user, so `no` can lock it out. Use `no` only where Dokploy does not log in as root.
+
+Check what SSH really uses, and test a new login before you close the current session:
+
+```bash
+sudo sshd -T | grep -iE '^(passwordauthentication|permitrootlogin)'
+# passwordauthentication no
+# permitrootlogin without-password   (the old name for prohibit-password)
 ```
 
 ## 13. Time Synchronization
@@ -527,12 +541,12 @@ Expected:
 - No swap entries (or 0B total)
 - `ulimit -n` = 262144 (host and container)
 - Docker: `json-file`, `overlay2`, live restore `false`
-- UFW: active, with rules for 22, 80, 443, 3000
+- UFW: active, with rules for 22, 80, 443
 - NTP service: active, clock synchronized: yes
 - DNS: Cloudflare/Google upstream with caching
 - fail2ban: active on sshd
 - conntrack count well below max (262144)
-- Dokploy dashboard: HTTP 200
+- Dokploy dashboard: HTTP 200 (no answer on port 3000 once you have closed it; open the panel's domain instead)
 
 ## Application Order Summary
 
